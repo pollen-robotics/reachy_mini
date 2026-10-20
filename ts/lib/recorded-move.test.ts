@@ -4,9 +4,9 @@
  * The properties that must hold:
  *   - the awaited variant resolves `true` on the daemon's dispatch ack and
  *     `false` when the daemon reports it couldn't load the move;
- *   - ok acks are keyed on the move name (plus the command echo), so two
- *     in-flight calls can't swap results; error acks match on status alone
- *     because older daemons omit `move_name` there - a fully-strict name
+ *   - acks are keyed on the move name (plus the command echo), so two
+ *     in-flight calls can't swap results; an error ack without `move_name`
+ *     (older daemons omit it) matches on status alone - a fully-strict name
  *     match would miss those failures and fall through to the timeout,
  *     reporting a load error as "no answer";
  *   - a daemon that never answers fail-opens to `null`, on a deadline long
@@ -152,13 +152,22 @@ describe('playRecordedMoveAndWait - concurrent calls', () => {
     // newest waiter claimed whichever ack arrived first, so two in-flight
     // calls swapped results - the unknown move reported `true` and the
     // good one `false`. Keying ok acks on the move name pins each ack to
-    // its caller regardless of ack order.
+    // its caller regardless of call and ack order; error acks that carry
+    // a `move_name` are keyed on it too.
+    for (const calls of ['good call first', 'bad call first'] as const)
     for (const order of ['error ack first', 'ok ack first'] as const) {
-        it(`resolves each call from its own ack (${order})`, async () => {
+        it(`resolves each call from its own ack (${calls}, ${order})`, async () => {
             const { r, internals } = makeInstance();
 
-            const good = r.playRecordedMoveAndWait('no1');
-            const bad = r.playRecordedMoveAndWait('unknown_move');
+            let good: Promise<boolean | null>;
+            let bad: Promise<boolean | null>;
+            if (calls === 'good call first') {
+                good = r.playRecordedMoveAndWait('no1');
+                bad = r.playRecordedMoveAndWait('unknown_move');
+            } else {
+                bad = r.playRecordedMoveAndWait('unknown_move');
+                good = r.playRecordedMoveAndWait('no1');
+            }
 
             const okAck = {
                 command: 'play_recorded_move',
