@@ -1101,17 +1101,14 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
         moveName: string,
         opts: { dataset?: string; initialGotoDuration?: number; timeoutMs?: number } = {},
     ): Promise<boolean | null> {
-        // Key the reply on the move name, not the bare `command` echo:
-        // broadcast matching hands a message to the newest matching waiter,
-        // so with two `play_recorded_move` commands in flight a bare-echo
-        // predicate lets concurrent calls swap results. An error ack with
-        // no `move_name` (older daemons omit it) matches on status alone,
-        // else a fully-strict name match would miss those failures and fall
-        // through to the timeout.
+        // Match on the echoed fields so concurrent calls can't swap acks.
+        // Older daemons omit `dataset_name`, and `move_name` on error acks:
+        // a missing field matches anything, or those errors would time out.
         return this.request(recordedMoveCmd(moveName, opts), {
             timeoutMs: opts.timeoutMs ?? 120000,
             match: (m) =>
                 m.command === 'play_recorded_move' &&
+                (m.dataset_name === undefined || m.dataset_name === (opts.dataset || null)) &&
                 (m.move_name === moveName ||
                     (m.status === 'error' && m.move_name === undefined)),
         }).then((reply) => (reply == null ? null : reply.status === 'ok'));

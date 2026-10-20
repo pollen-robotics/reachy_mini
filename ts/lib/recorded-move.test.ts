@@ -1,17 +1,6 @@
 /**
  * playRecordedMove / playRecordedMoveAndWait - daemon-side named-move playback.
- *
- * The properties that must hold:
- *   - the awaited variant resolves `true` on the daemon's dispatch ack and
- *     `false` when the daemon reports it couldn't load the move;
- *   - acks are keyed on the move name (plus the command echo), so two
- *     in-flight calls can't swap results; an error ack without `move_name`
- *     (older daemons omit it) matches on status alone - a fully-strict name
- *     match would miss those failures and fall through to the timeout,
- *     reporting a load error as "no answer";
- *   - a daemon that never answers fail-opens to `null`, on a deadline long
- *     enough to cover a cold dataset download rather than a round trip;
- *   - a closed data channel is a rejection, not a silent `false`.
+ * The contract is documented on `playRecordedMoveAndWait()`.
  *
  * Same approach as the other SDK suites: private surface + a fake data
  * channel, fake timers for the fail-open path.
@@ -148,12 +137,8 @@ describe('playRecordedMoveAndWait - dispatch ack', () => {
 });
 
 describe('playRecordedMoveAndWait - concurrent calls', () => {
-    // Regression: with the reply matched on the bare `command` echo, the
-    // newest waiter claimed whichever ack arrived first, so two in-flight
-    // calls swapped results - the unknown move reported `true` and the
-    // good one `false`. Keying ok acks on the move name pins each ack to
-    // its caller regardless of call and ack order; error acks that carry
-    // a `move_name` are keyed on it too.
+    // Regression: the newest waiter takes the first matching ack, so a loose
+    // matcher let in-flight calls swap results. Seen on a robot.
     for (const calls of ['good call first', 'bad call first'] as const)
     for (const order of ['error ack first', 'ok ack first'] as const) {
         it(`resolves each call from its own ack (${calls}, ${order})`, async () => {
@@ -187,4 +172,28 @@ describe('playRecordedMoveAndWait - concurrent calls', () => {
             await expect(bad).resolves.toBe(false);
         });
     }
+
+    it('tells the same move name from two datasets apart', async () => {
+        const { r, internals } = makeInstance();
+
+        const fromDefault = r.playRecordedMoveAndWait('dance1');
+        const fromOther = r.playRecordedMoveAndWait('dance1', { dataset: 'someone/moves' });
+
+        internals._handleRobotMessage({
+            command: 'play_recorded_move',
+            status: 'ok',
+            move_name: 'dance1',
+            dataset_name: null,
+        });
+        internals._handleRobotMessage({
+            command: 'play_recorded_move',
+            status: 'error',
+            move_name: 'dance1',
+            dataset_name: 'someone/moves',
+            error: 'Move dance1 not found in recorded moves library someone/moves',
+        });
+
+        await expect(fromDefault).resolves.toBe(true);
+        await expect(fromOther).resolves.toBe(false);
+    });
 });
