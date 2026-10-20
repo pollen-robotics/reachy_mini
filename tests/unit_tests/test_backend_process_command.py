@@ -34,6 +34,7 @@ from reachy_mini.io.protocol import (
     GetVolumeCmd,
     GotoSleepCmd,
     ImuDataMsg,
+    PlayRecordedMoveCmd,
     PlaySoundCmd,
     ReadAudioParameterCmd,
     RestartDaemonCmd,
@@ -166,6 +167,51 @@ async def test_goto_sleep_completes(sim_backend: Any) -> None:
     await asyncio.sleep(0)
     sim_backend.goto_sleep.assert_awaited_once()
     assert responses == [{"status": "ok", "command": "goto_sleep", "completed": True}]
+
+
+# ------------------------------------------------------------------
+# Named recorded moves (load runs in a worker thread)
+# ------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "move_name, dataset_name, status",
+    [("no1", None, "ok"), ("nope", "someone/moves", "error")],
+)
+async def test_play_recorded_move_acks_echo_the_request(
+    sim_backend: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    move_name: str,
+    dataset_name: str | None,
+    status: str,
+) -> None:
+    """Both acks echo move_name and dataset_name, so clients can match them."""
+    import reachy_mini.motion.recorded_move as recorded_move
+
+    class FakeMoves:
+        def __init__(self, dataset: str) -> None:
+            pass
+
+        def get(self, name: str) -> object:
+            if name != "no1":
+                raise ValueError(f"Move {name} not found")
+            return object()
+
+    monkeypatch.setattr(recorded_move, "RecordedMoves", FakeMoves)
+    sim_backend.play_move = AsyncMock()
+    responses = _dispatch(
+        sim_backend, PlayRecordedMoveCmd(move_name=move_name, dataset_name=dataset_name)
+    )
+    for _ in range(100):
+        if responses:
+            break
+        await asyncio.sleep(0.01)
+
+    assert len(responses) == 1
+    assert responses[0]["status"] == status
+    assert responses[0]["move_name"] == move_name
+    assert responses[0]["dataset_name"] == dataset_name
 
 
 # ------------------------------------------------------------------

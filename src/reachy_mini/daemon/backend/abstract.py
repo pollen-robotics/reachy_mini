@@ -2717,6 +2717,7 @@ class Backend:
                     "command": "play_recorded_move",
                     "status": "error",
                     "move_name": cmd.move_name,
+                    "dataset_name": cmd.dataset_name,
                     "error": str(e),
                 }
             )
@@ -2724,11 +2725,14 @@ class Backend:
 
         # Dispatched: ack now (fire-and-forget), then run the move. play_move
         # self-guards against a concurrent move, so a double-tap is a no-op.
+        # Both acks echo the request's fields as sent (dataset_name may be
+        # None) so a client with several moves in flight can match its own.
         send_response(
             {
                 "command": "play_recorded_move",
                 "status": "ok",
                 "move_name": cmd.move_name,
+                "dataset_name": cmd.dataset_name,
             }
         )
         try:
