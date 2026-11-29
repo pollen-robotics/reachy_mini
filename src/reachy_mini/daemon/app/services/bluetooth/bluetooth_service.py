@@ -68,6 +68,48 @@ def get_hardware_id() -> str | None:
     return hashlib.sha256(raw.encode("ascii")).hexdigest()[:16]
 
 
+# ─── Robot display name (inlined) ─────────────────────────────────────────
+#
+# Same constraint as above: the canonical store is `reachy_mini.utils.robot_name`,
+# which this file can't import. The service runs as the daemon's user (`User=`
+# in the systemd unit) and the same XDG_CONFIG_HOME (neither unit sets it), so
+# it reads the same file. It deliberately does not ask
+# the daemon: `GET /api/daemon/robot-name` falls back to the `--robot-name`
+# default ("reachy_mini"), which would rename the advert of every robot that
+# was never renamed, and the daemon is not up yet when this service starts.
+DEFAULT_DEVICE_NAME = "ReachyMini"
+# Same dir as platformdirs.user_config_dir on Linux, without the import.
+ROBOT_NAME_PATH = (
+    Path(os.environ.get("XDG_CONFIG_HOME", "").strip() or Path.home() / ".config")
+    / "reachy_mini"
+    / "robot_name.json"
+)
+# The advert is nearly full with the 128-bit service UUID, so BlueZ carries the
+# name in the scan response: 31 bytes minus the 2-byte AD header. BlueZ cuts a
+# longer name byte-wise, possibly in the middle of a UTF-8 character.
+MAX_ADVERTISED_NAME_BYTES = 29
+# A rename made from the app over WebRTC never reaches this process, so the
+# file is polled. It is a tiny local read.
+NAME_POLL_INTERVAL_S = 10
+
+
+def get_persisted_robot_name() -> str | None:
+    """Return the user-set robot name, or None if the robot was never renamed."""
+    try:
+        name = json.loads(ROBOT_NAME_PATH.read_text()).get("name")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    return None
+
+
+def advertised_name(name: str) -> str:
+    """Cut a name to the advert's byte budget without splitting a character."""
+    encoded = name.encode("utf-8")[:MAX_ADVERTISED_NAME_BYTES]
+    return encoded.decode("utf-8", errors="ignore")
+
+
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
@@ -108,50 +150,67 @@ USER_DESCRIPTION_UUID = "00002901-0000-1000-8000-00805f9b34fb"
 # BLE Agent for Just Works
 # =======================
 class NoInputAgent(dbus.service.Object):
-    """BLE Agent for Just Works pairing."""
+    """BLE Agent for Just Works pairing.
+
+    Nothing in our GATT app requires encryption, so a bond with the robot adds
+    no security: phones only end up bonded when a user pairs from the OS
+    Bluetooth settings. The agent's job is therefore to never be the reason a
+    pairing fails. The kernel asks user space to confirm every LE Secure
+    Connections Just Works pairing, and BlueZ forwards that to
+    `RequestAuthorization` (for a peer it already holds keys for,
+    `JustWorksRepairing` in main.conf decides first). An agent without that
+    method rejects every such pairing, including the re-pairing a phone with a
+    stale bond attempts, which leaves the phone with a bond it can't use (SMP
+    "numeric comparison failed").
+
+    The signatures are the org.bluez.Agent1 ones: dbus-python advertises them
+    in the introspection data BlueZ reads.
+    """
 
     @dbus.service.method("org.bluez.Agent1", in_signature="", out_signature="")
-    def Release(self, *args):
+    def Release(self):
         """Handle release of the agent."""
         logger.info("Agent released")
 
-    @dbus.service.method("org.bluez.Agent1", in_signature="", out_signature="s")
-    def RequestPinCode(self, *args):
+    @dbus.service.method("org.bluez.Agent1", in_signature="o", out_signature="s")
+    def RequestPinCode(self, device):
         """Automatically provide an empty pin code for Just Works pairing."""
-        logger.info(f"RequestPinCode called with args: {args}, returning empty")
+        logger.info(f"RequestPinCode for {device}, returning empty")
         return ""
 
-    @dbus.service.method("org.bluez.Agent1", in_signature="", out_signature="u")
-    def RequestPasskey(self, *args):
+    @dbus.service.method("org.bluez.Agent1", in_signature="o", out_signature="u")
+    def RequestPasskey(self, device):
         """Automatically provide a passkey of 0 for Just Works pairing."""
-        logger.info(f"RequestPasskey called with args: {args}, returning 0")
+        logger.info(f"RequestPasskey for {device}, returning 0")
         return dbus.UInt32(0)
 
-    @dbus.service.method("org.bluez.Agent1", in_signature="", out_signature="")
-    def RequestConfirmation(self, *args):
+    @dbus.service.method("org.bluez.Agent1", in_signature="ou", out_signature="")
+    def RequestConfirmation(self, device, passkey):
         """Automatically confirm the pairing request."""
-        logger.info(
-            f"RequestConfirmation called with args: {args}, accepting automatically"
-        )
-        return
+        logger.info(f"RequestConfirmation for {device}, accepting automatically")
 
-    @dbus.service.method("org.bluez.Agent1", in_signature="", out_signature="")
-    def DisplayPinCode(self, *args):
+    @dbus.service.method("org.bluez.Agent1", in_signature="o", out_signature="")
+    def RequestAuthorization(self, device):
+        """Accept Just Works pairing and re-pairing (see the class docstring)."""
+        logger.info(f"RequestAuthorization for {device}, accepting automatically")
+
+    @dbus.service.method("org.bluez.Agent1", in_signature="os", out_signature="")
+    def DisplayPinCode(self, device, pincode):
         """Handle displaying the pin code (not used in Just Works)."""
-        logger.info(f"DisplayPinCode called with args: {args}")
+        logger.info(f"DisplayPinCode for {device}")
 
-    @dbus.service.method("org.bluez.Agent1", in_signature="", out_signature="")
-    def DisplayPasskey(self, *args):
+    @dbus.service.method("org.bluez.Agent1", in_signature="ouq", out_signature="")
+    def DisplayPasskey(self, device, passkey, entered):
         """Handle displaying the passkey (not used in Just Works)."""
-        logger.info(f"DisplayPasskey called with args: {args}")
+        logger.info(f"DisplayPasskey for {device}")
 
-    @dbus.service.method("org.bluez.Agent1", in_signature="", out_signature="")
-    def AuthorizeService(self, *args):
+    @dbus.service.method("org.bluez.Agent1", in_signature="os", out_signature="")
+    def AuthorizeService(self, device, uuid):
         """Handle service authorization requests."""
-        logger.info(f"AuthorizeService called with args: {args}")
+        logger.info(f"AuthorizeService for {device}: {uuid}")
 
     @dbus.service.method("org.bluez.Agent1", in_signature="", out_signature="")
-    def Cancel(self, *args):
+    def Cancel(self):
         """Handle cancellation of the agent request."""
         logger.info("Agent request canceled")
 
@@ -171,7 +230,6 @@ class Advertisement(dbus.service.Object):
         self.ad_type = advertising_type
         self.local_name = local_name
         self.service_uuids = None
-        self.include_tx_power = False
         dbus.service.Object.__init__(self, bus, self.path)
 
     def get_properties(self):
@@ -697,7 +755,7 @@ class BluetoothCommandService:
     PIN_LOCKOUT_BASE_S = 5
     PIN_LOCKOUT_MAX_S = 300
 
-    def __init__(self, device_name="ReachyMini", pin_code="00000"):
+    def __init__(self, device_name=DEFAULT_DEVICE_NAME, pin_code="00000"):
         """Initialize the Bluetooth Command Service."""
         self.device_name = device_name
         self.pin_code = pin_code
@@ -727,6 +785,8 @@ class BluetoothCommandService:
         # _on_device_properties_changed.
         self._ad_manager = None
         self._connected_device_path = None
+        # Adapter properties, kept to follow renames with the adapter Alias.
+        self._adapter_props = None
 
     def _start_journal(self) -> str:
         """Start journalctl -f and buffer output for poll-based reading."""
@@ -1018,7 +1078,14 @@ class BluetoothCommandService:
             if not self._is_authed(device):
                 return "ERROR: Not connected. Please authenticate first."
             name = command_str[len("SET_NAME ") :].strip()
-            self._run_async(lambda: _set_robot_name(name))
+
+            def set_name() -> str:
+                result = _set_robot_name(name)
+                # Advertise the new name now rather than at the next poll.
+                GLib.idle_add(self._apply_persisted_name)
+                return result
+
+            self._run_async(set_name)
             return "OK: working"
 
         # else if command starts with "CMD_xxxxx" check if  commands directory contains the said named script command xxxx.sh and run its, show output or/and send to read
@@ -1074,10 +1141,18 @@ class BluetoothCommandService:
             raise Exception("Bluetooth adapter not found")
 
         adapter_props = dbus.Interface(adapter, DBUS_PROP_IFACE)
+        self._adapter_props = adapter_props
         adapter_props.Set("org.bluez.Adapter1", "Powered", dbus.Boolean(True))
         adapter_props.Set("org.bluez.Adapter1", "Discoverable", dbus.Boolean(True))
         adapter_props.Set("org.bluez.Adapter1", "DiscoverableTimeout", dbus.UInt32(0))
+        # Stays pairable although nothing here needs a bond: a phone that still
+        # holds a bond from an earlier pairing encrypts the link on connect and,
+        # once the robot's keys are gone (see `_forget_phone_bonds`), re-pairs.
+        # With Pairable off that re-pairing is refused and the phone can't
+        # connect until its user forgets the robot by hand, which iOS apps
+        # can't do for them.
         adapter_props.Set("org.bluez.Adapter1", "Pairable", dbus.Boolean(True))
+        self._forget_phone_bonds(adapter)
 
         # Register GATT application
         service_manager = dbus.Interface(adapter, GATT_MANAGER_IFACE)
@@ -1090,6 +1165,9 @@ class BluetoothCommandService:
             reply_handler=lambda: logger.info("GATT app registered"),
             error_handler=lambda e: logger.error(f"Failed to register GATT app: {e}"),
         )
+
+        # Advertise the user-set name from the start, not after the first poll.
+        self._apply_persisted_name()
 
         # Register advertisement
         ad_manager = dbus.Interface(adapter, LE_ADVERTISING_MANAGER_IFACE)
@@ -1125,6 +1203,7 @@ class BluetoothCommandService:
 
         # Setup periodic network status updates (every 10 seconds)
         GLib.timeout_add_seconds(10, self.app.reachy_status.update_network_status)
+        GLib.timeout_add_seconds(NAME_POLL_INTERVAL_S, self._poll_device_name)
 
         logger.info(f"✓ Bluetooth service started as '{self.device_name}'")
 
@@ -1167,6 +1246,41 @@ class BluetoothCommandService:
         self._stop_journal()
         self._reassert_advertising()
 
+    def _apply_persisted_name(self) -> bool:
+        """Advertise the user-set robot name if it differs from the current one.
+
+        A robot that was never renamed keeps DEFAULT_DEVICE_NAME. The adapter
+        Alias follows too: it is the GAP Device Name that iOS caches after a
+        connection and may show instead of the advertised name.
+        """
+        persisted = get_persisted_robot_name()
+        if persisted is None:
+            return False
+        name = advertised_name(persisted)
+        if name == self.device_name:
+            return False
+        self.device_name = name
+        if self._adapter_props is not None:
+            try:
+                self._adapter_props.Set(
+                    "org.bluez.Adapter1", "Alias", dbus.String(persisted)
+                )
+            except dbus.exceptions.DBusException as e:
+                logger.warning(f"Could not set adapter alias: {e}")
+        if self.adv is not None:
+            self.adv.local_name = name
+            # While a central is connected the new advert waits for the
+            # disconnect, which re-registers it anyway.
+            if self._connected_device_path is None:
+                self._reassert_advertising()
+        logger.info(f"Advertising as '{name}'")
+        return False  # GLib.idle_add: run once
+
+    def _poll_device_name(self) -> bool:
+        """Pick up a rename made while running (GLib timer: keep firing)."""
+        self._apply_persisted_name()
+        return True
+
     def _reassert_advertising(self):
         """Re-register the advertisement so the robot stays discoverable.
 
@@ -1185,15 +1299,52 @@ class BluetoothCommandService:
             self._ad_manager.RegisterAdvertisement(
                 self.adv.get_path(),
                 {},
-                reply_handler=lambda: logger.info(
-                    "Advertisement re-asserted after disconnect"
-                ),
+                reply_handler=lambda: logger.info("Advertisement re-asserted"),
                 error_handler=lambda e: logger.warning(
                     f"Re-assert advertisement failed (non-fatal): {e}"
                 ),
             )
         except dbus.exceptions.DBusException as e:
             logger.warning(f"Re-assert advertisement raised (non-fatal): {e}")
+
+    def _forget_phone_bonds(self, adapter):
+        """Drop the keys of every bonded peer that isn't an input or audio device.
+
+        Bonds come from users pairing a phone from its Bluetooth settings; our
+        GATT app never needs them. Each one is a liability: once either side
+        loses or renews its keys, BlueZ (`JustWorksRepairing = never`, the
+        default on images that predate the main.conf change) refuses to
+        re-pair a peer it still has keys for, and the phone fails every
+        connect with GATT_INSUFFICIENT_AUTHENTICATION. Without keys here the
+        phone's automatic re-pairing goes through instead.
+
+        Gamepads, keyboards and speakers a user paired with the robot on
+        purpose are kept.
+        """
+        adapter_path = adapter.object_path
+        adapter_iface = dbus.Interface(adapter, "org.bluez.Adapter1")
+        remote_om = dbus.Interface(
+            self.bus.get_object(BLUEZ_SERVICE_NAME, "/"), DBUS_OM_IFACE
+        )
+        try:
+            objects = remote_om.GetManagedObjects()
+        except dbus.exceptions.DBusException as e:
+            logger.warning(f"Could not list bonded devices: {e}")
+            return
+        for path, ifaces in objects.items():
+            props = ifaces.get("org.bluez.Device1")
+            if props is None or not path.startswith(adapter_path + "/"):
+                continue
+            if not (props.get("Paired", False) or props.get("Bonded", False)):
+                continue
+            icon = str(props.get("Icon", ""))
+            if icon.startswith(("input-", "audio-")):
+                continue
+            try:
+                adapter_iface.RemoveDevice(path)
+                logger.info(f"Forgot bonded device {props.get('Address', path)}")
+            except dbus.exceptions.DBusException as e:
+                logger.warning(f"Could not forget bonded device {path}: {e}")
 
     def _find_adapter(self):
         remote_om = dbus.Interface(
@@ -1620,7 +1771,7 @@ def main():
     """Run the Bluetooth Command Service."""
     pin = get_pin()
 
-    bt_service = BluetoothCommandService(device_name="ReachyMini", pin_code=pin)
+    bt_service = BluetoothCommandService(pin_code=pin)
     bt_service.run()
 
 
