@@ -1,1 +1,1 @@
-{"id":"5ce52d3c8618d918785e7a598e1360fd.d41d8cd98f00b204e9800998ecf8427e","fullName":"tests.unit_tests.test_device_detection.TestFindAudioDevice#test_custom_target_name","name":"test_custom_target_name","status":"passed","testResultsByEnv":{"default":"34b6535462627f6df9ff372626088f58"}}
+{"id":"5ce52d3c8618d918785e7a598e1360fd.d41d8cd98f00b204e9800998ecf8427e","fullName":"tests.unit_tests.test_device_detection.TestFindAudioDevice#test_custom_target_name","name":"test_custom_target_name","status":"passed","testResultsByEnv":{"default":"302c7671fb058e432ea3e66c3e776e7b"}}
