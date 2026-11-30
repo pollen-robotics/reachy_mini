@@ -1,0 +1,2 @@
+ERROR    test_restart:gstreamer_utils.py:118 Error: <MagicMock id='140330692789552'> 
+ERROR    test_restart:gstreamer_utils.py:118 Error: <MagicMock id='140330741526176'>
