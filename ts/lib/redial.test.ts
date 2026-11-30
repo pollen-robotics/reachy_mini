@@ -33,6 +33,11 @@ interface RedialInternals {
     _sessionResolve: (() => void) | null;
     _sessionReject: ((err: Error) => void) | null;
     _pc: { close: () => void } | null;
+    _dc: { readyState: string; send: (msg: string) => void; close: () => void } | null;
+    _dcOpen: boolean;
+    _iceConnected: boolean;
+    _checkSessionReady(): void;
+    _handleRobotMessage(msg: Record<string, unknown>): void;
     _token: string | null;
     _supervisor: SessionSupervisor;
     _teardownForRedial(): void;
@@ -78,6 +83,53 @@ beforeEach(() => {
 
 afterEach(() => {
     vi.useRealTimers();
+});
+
+describe('log subscriptions across peers', () => {
+    it('subscribes once when the channel opens before the initial handshake completes', () => {
+        const { r, internals } = makeStreamingInstance();
+        const send = vi.fn();
+        internals._state = 'connected';
+        internals._dc = { readyState: 'open', send, close: vi.fn() };
+        internals._dcOpen = true;
+        internals._sessionResolve = vi.fn();
+        r.subscribeLogs({ onLine: vi.fn() });
+        expect(send).not.toHaveBeenCalled();
+        internals._iceConnected = true;
+        internals._checkSessionReady();
+        expect(send.mock.calls.filter(([msg]) => JSON.parse(msg).type === 'subscribe_logs')).toHaveLength(1);
+        internals._teardownForRedial();
+    });
+
+    it('restores one wire subscription for the surviving listeners and none after detach', () => {
+        const { r, internals } = makeStreamingInstance();
+        internals._dc = { readyState: 'open', send: vi.fn(), close: vi.fn() };
+        const line = vi.fn();
+        const detach = r.subscribeLogs({ onLine: line });
+        const other = r.subscribeLogs({ onLine: vi.fn() });
+        internals._teardownForRedial();
+
+        function readyPeer() {
+            const sent: string[] = [];
+            internals._dc = { readyState: 'open', send: msg => sent.push(JSON.parse(msg).type), close: vi.fn() };
+            internals._iceConnected = internals._dcOpen = true;
+            internals._sessionResolve = vi.fn();
+            internals._checkSessionReady();
+            return sent;
+        }
+
+        const sent = readyPeer();
+        expect(sent.filter(type => type === 'subscribe_logs')).toEqual(['subscribe_logs']);
+        internals._handleRobotMessage({ type: 'log_line', timestamp: 'now', line: 'after redial' });
+        expect(line).toHaveBeenCalledExactlyOnceWith({ timestamp: 'now', line: 'after redial' });
+        other();
+        expect(sent).not.toContain('unsubscribe_logs');
+        detach();
+        expect(sent).toContain('unsubscribe_logs');
+        internals._teardownForRedial();
+        expect(readyPeer()).not.toContain('subscribe_logs');
+        internals._teardownForRedial();
+    });
 });
 
 describe('auto-reconnect trigger gating', () => {
