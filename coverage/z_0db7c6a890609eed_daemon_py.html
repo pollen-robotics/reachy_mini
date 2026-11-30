@@ -65,7 +65,7 @@
             <a id="nextFileLink" class="nav" href="z_0db7c6a890609eed_jsonrpc_relay_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.17.5">coverage.py v7.17.5</a>,
-            created at 2026-11-30 14:02 +0000
+            created at 2026-11-30 14:34 +0000
         </p>
         <aside class="hidden">
             <button type="button" class="button_next_chunk" data-shortcut="j"></button>
@@ -98,15 +98,15 @@
     <p class="pln"><span class="n"><a id="t16" href="#t16">16</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t17" href="#t17">17</a></span><span class="t"><span class="key">from</span> <span class="nam">reachy_mini</span><span class="op">.</span><span class="nam">apps</span><span class="op">.</span><span class="nam">sources</span> <span class="key">import</span> <span class="nam">hf_auth</span>&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t18" href="#t18">18</a></span><span class="t"><span class="key">from</span> <span class="nam">reachy_mini</span><span class="op">.</span><span class="nam">daemon</span><span class="op">.</span><span class="nam">robot_app_lock</span> <span class="key">import</span> <span class="nam">RobotAppLock</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run"><span class="n"><a id="t19" href="#t19">19</a></span><span class="t"><span class="key">from</span> <span class="nam">reachy_mini</span><span class="op">.</span><span class="nam">daemon</span><span class="op">.</span><span class="nam">utils</span> <span class="key">import</span> <span class="op">(</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run run2"><span class="n"><a id="t20" href="#t20">20</a></span><span class="t">    <span class="nam">SimulationMode</span><span class="op">,</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run run2"><span class="n"><a id="t21" href="#t21">21</a></span><span class="t">    <span class="nam">find_serial_port</span><span class="op">,</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run run2"><span class="n"><a id="t22" href="#t22">22</a></span><span class="t">    <span class="nam">get_ip_address</span><span class="op">,</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run run2"><span class="n"><a id="t23" href="#t23">23</a></span><span class="t"><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run"><span class="n"><a id="t24" href="#t24">24</a></span><span class="t"><span class="key">from</span> <span class="nam">reachy_mini</span><span class="op">.</span><span class="nam">io</span><span class="op">.</span><span class="nam">jsonrpc</span> <span class="key">import</span> <span class="nam">JsonRpcError</span><span class="op">,</span> <span class="nam">make_error</span><span class="op">,</span> <span class="nam">parse_request</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run"><span class="n"><a id="t25" href="#t25">25</a></span><span class="t"><span class="key">from</span> <span class="nam">reachy_mini</span><span class="op">.</span><span class="nam">io</span><span class="op">.</span><span class="nam">protocol</span> <span class="key">import</span> <span class="nam">DaemonState</span><span class="op">,</span> <span class="nam">DaemonStatus</span><span class="op">,</span> <span class="nam">MotorControlMode</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run"><span class="n"><a id="t26" href="#t26">26</a></span><span class="t"><span class="key">from</span> <span class="nam">reachy_mini</span><span class="op">.</span><span class="nam">io</span><span class="op">.</span><span class="nam">ws_server</span> <span class="key">import</span> <span class="nam">WSServer</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run"><span class="n"><a id="t27" href="#t27">27</a></span><span class="t"><span class="key">from</span> <span class="nam">reachy_mini</span><span class="op">.</span><span class="nam">tools</span><span class="op">.</span><span class="nam">reflash_motors</span> <span class="key">import</span> <span class="nam">reflash_motors_if_needed</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t19" href="#t19">19</a></span><span class="t"><span class="key">from</span> <span class="nam">reachy_mini</span><span class="op">.</span><span class="nam">daemon</span><span class="op">.</span><span class="nam">ws_server</span> <span class="key">import</span> <span class="nam">WSServer</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t20" href="#t20">20</a></span><span class="t"><span class="key">from</span> <span class="nam">reachy_mini</span><span class="op">.</span><span class="nam">io</span><span class="op">.</span><span class="nam">jsonrpc</span> <span class="key">import</span> <span class="nam">JsonRpcError</span><span class="op">,</span> <span class="nam">make_error</span><span class="op">,</span> <span class="nam">parse_request</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t21" href="#t21">21</a></span><span class="t"><span class="key">from</span> <span class="nam">reachy_mini</span><span class="op">.</span><span class="nam">io</span><span class="op">.</span><span class="nam">protocol</span> <span class="key">import</span> <span class="nam">DaemonState</span><span class="op">,</span> <span class="nam">DaemonStatus</span><span class="op">,</span> <span class="nam">MotorControlMode</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t22" href="#t22">22</a></span><span class="t"><span class="key">from</span> <span class="nam">reachy_mini</span><span class="op">.</span><span class="nam">tools</span><span class="op">.</span><span class="nam">reflash_motors</span> <span class="key">import</span> <span class="nam">reflash_motors_if_needed</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t23" href="#t23">23</a></span><span class="t"><span class="key">from</span> <span class="nam">reachy_mini</span><span class="op">.</span><span class="nam">utils</span><span class="op">.</span><span class="nam">daemon</span> <span class="key">import</span> <span class="op">(</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run run2"><span class="n"><a id="t24" href="#t24">24</a></span><span class="t">    <span class="nam">SimulationMode</span><span class="op">,</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run run2"><span class="n"><a id="t25" href="#t25">25</a></span><span class="t">    <span class="nam">find_serial_port</span><span class="op">,</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run run2"><span class="n"><a id="t26" href="#t26">26</a></span><span class="t">    <span class="nam">get_ip_address</span><span class="op">,</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run run2"><span class="n"><a id="t27" href="#t27">27</a></span><span class="t"><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t28" href="#t28">28</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t29" href="#t29">29</a></span><span class="t"><span class="key">from</span> <span class="op">.</span><span class="nam">backend</span><span class="op">.</span><span class="nam">mockup_sim</span> <span class="key">import</span> <span class="nam">MockupSimBackend</span>&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t30" href="#t30">30</a></span><span class="t"><span class="key">from</span> <span class="op">.</span><span class="nam">backend</span><span class="op">.</span><span class="nam">mujoco</span> <span class="key">import</span> <span class="nam">MujocoBackend</span>&nbsp;</span><span class="r"></span></p>
@@ -1102,7 +1102,7 @@
             <a class="nav" href="z_0db7c6a890609eed_jsonrpc_relay_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.17.5">coverage.py v7.17.5</a>,
-            created at 2026-11-30 14:02 +0000
+            created at 2026-11-30 14:34 +0000
         </p>
     </div>
 </footer>

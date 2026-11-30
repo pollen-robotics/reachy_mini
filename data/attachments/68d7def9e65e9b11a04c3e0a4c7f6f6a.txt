@@ -1,0 +1,1 @@
+INFO     logs_job_8447539d-c2ef-49aa-ab30-3fe2963b924c:bg_job_register.py:102 Job 'remove' completed successfully
