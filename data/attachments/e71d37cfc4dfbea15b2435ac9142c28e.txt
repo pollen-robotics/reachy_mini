@@ -1,0 +1,2 @@
+INFO     logs_job_1831decc-88c0-433a-b05b-3d3e285753e2:test_bg_job_register.py:42 working
+INFO     logs_job_1831decc-88c0-433a-b05b-3d3e285753e2:bg_job_register.py:102 Job 'test' completed successfully
