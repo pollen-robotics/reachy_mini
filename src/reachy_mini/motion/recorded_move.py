@@ -21,7 +21,7 @@ SOUND_EXTENSIONS = (".wav", ".mp3", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".
 
 # Canonical emotions library: motion + optional sidecar sound per move. This is
 # the default source for named-move playback (WebRTC `play_recorded_move` cmd).
-# Pre-downloaded on the robot at daemon startup.
+# Refreshed at daemon startup when already cached (see refresh_cached_default_datasets).
 DEFAULT_EMOTIONS_DATASET = "pollen-robotics/reachy-mini-emotions-library"
 
 # Default datasets to preload at daemon startup. Deliberately restricted to the
@@ -66,6 +66,23 @@ def preload_default_datasets(
     results = {}
     for dataset in DEFAULT_DATASETS:
         results[dataset] = preload_dataset(dataset, token=token)
+    return results
+
+
+def refresh_cached_default_datasets() -> dict[str, str | None]:
+    """Update the default datasets already cached to their latest revision.
+
+    Playback reads the cache only (`RecordedMoves`), so without this a cached
+    copy never changes. Datasets not cached yet are left alone: downloading
+    them at startup stays opt-in (`--preload-datasets`).
+    """
+    results = {}
+    for dataset in DEFAULT_DATASETS:
+        try:
+            snapshot_download(dataset, repo_type="dataset", local_files_only=True)
+        except LocalEntryNotFoundError:
+            continue
+        results[dataset] = preload_dataset(dataset, token=False)
     return results
 
 

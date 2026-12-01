@@ -60,7 +60,10 @@ from reachy_mini.media.audio_utils import (
     check_reachymini_asoundrc,
     write_asoundrc_to_home,
 )
-from reachy_mini.motion.recorded_move import preload_default_datasets
+from reachy_mini.motion.recorded_move import (
+    preload_default_datasets,
+    refresh_cached_default_datasets,
+)
 from reachy_mini.nfc import NfcReader
 from reachy_mini.utils.daemon import SimulationMode
 from reachy_mini.utils.discovery import MdnsServiceRegistration
@@ -172,6 +175,16 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
         async def dataset_updater(interval_hours: float) -> None:
             """Background task that periodically checks for dataset updates."""
             interval_seconds = interval_hours * 3600
+            # Once at startup too: every restart resets the wait below, so a
+            # robot restarted daily never got past it and kept its old copies.
+            # --preload-datasets already fetches the latest at startup.
+            if not args.preload_datasets:
+                try:
+                    await asyncio.get_event_loop().run_in_executor(
+                        None, refresh_cached_default_datasets
+                    )
+                except Exception as e:
+                    logger.warning(f"Startup dataset refresh failed: {e}")
             while True:
                 try:
                     await asyncio.sleep(interval_seconds)
