@@ -1,2 +1,0 @@
-INFO     logs_job_249525bf-ced9-4d84-8ef4-3813f27eb7d5:test_bg_job_register.py:42 working
-INFO     logs_job_249525bf-ced9-4d84-8ef4-3813f27eb7d5:bg_job_register.py:102 Job 'test' completed successfully
