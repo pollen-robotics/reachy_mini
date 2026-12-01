@@ -787,8 +787,12 @@ class NfcReader:
 
     def _serve(self, session: NfcSession) -> None:
         """Poll the antenna until stopped, sharing the link with operations."""
-        while not self._should_stop.wait(self._poll_interval):
+        while True:
+            self._should_stop.wait(self._poll_interval)
             with self._session_lock:
+                # Checked under the lock: a restart during an operation keeps the link.
+                if self._should_stop.is_set():
+                    return
                 if self._session is not session:
                     raise ConnectionError("the link failed during an operation")
                 self._poll(session)

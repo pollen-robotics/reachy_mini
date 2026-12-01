@@ -849,6 +849,7 @@ def test_a_restart_during_a_long_job_never_runs_two_threads(driver_installed):
         assert reader.get_status().enabled
         assert wait_until(reader.is_connected)
         assert len(_reader_threads()) == 1
+        time.sleep(0.2)  # leave time for a wrong reconnect to show up
         assert opened == ["/dev/ttyACM0"]
     finally:
         session.release.set()
