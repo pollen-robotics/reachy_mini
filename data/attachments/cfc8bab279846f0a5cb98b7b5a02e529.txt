@@ -1,0 +1,4 @@
+
+(python:3475): GStreamer-CRITICAL **: 16:58:02.709: gst_segment_to_stream_time: assertion 'segment->format == format' failed
+
+(python:3475): GStreamer-CRITICAL **: 16:58:02.709: gst_segment_to_stream_time: assertion 'segment->format == format' failed
