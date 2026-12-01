@@ -1,0 +1,1 @@
+ERROR    reachy_mini.daemon.app.startup_app:startup_app.py:98 Post-update check of reachy_mini_conversation_app failed: RuntimeError('could not check for an update')
