@@ -1,6 +1,7 @@
 """Unit tests for the shared appsrc gap-aware buffer push helper."""
 
 import time
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import cast
 
@@ -134,13 +135,16 @@ def test_clear_player_flushes_past_the_mixer() -> None:
         logger=SimpleNamespace(info=lambda *a: None, warning=lambda *a: None),
     )
 
-    def buffer_after_last_flush() -> bool:
+    def within_2s(condition: Callable[[], bool]) -> bool:
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline:
-            if seen and seen[-1] == "buffer":
+            if condition():
                 return True
             time.sleep(0.01)
         return False
+
+    def buffer_after_last_flush() -> bool:
+        return within_2s(lambda: bool(seen) and seen[-1] == "buffer")
 
     pipeline.set_state(Gst.State.PLAYING)
     try:
@@ -149,7 +153,10 @@ def test_clear_player_flushes_past_the_mixer() -> None:
         GStreamerAudio.clear_player(fake)  # type: ignore[arg-type]
 
         assert "flush" in seen
-        assert sink_pad.get_sticky_event(Gst.EventType.SEGMENT, 0) is not None
+        # The resent segment crosses the queue on its own thread.
+        assert within_2s(
+            lambda: sink_pad.get_sticky_event(Gst.EventType.SEGMENT, 0) is not None
+        )
         # The mixer's output task survived the flush.
         assert buffer_after_last_flush()
     finally:
