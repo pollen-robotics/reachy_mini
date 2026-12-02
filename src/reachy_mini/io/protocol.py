@@ -36,6 +36,15 @@ from pydantic import BaseModel, Field, TypeAdapter
 from reachy_mini.utils.interpolation import InterpolationTechnique
 from reachy_mini.utils.robot_name import MAX_ROBOT_NAME_LENGTH
 
+# Fixed-length target vectors. Checking the length here makes a malformed
+# command fail validation instead of raising later in the backend.
+HeadPoseList = Annotated[list[float], Field(min_length=16, max_length=16)]
+"""A 4x4 head pose matrix, flattened row-major (16 values)."""
+HeadJointsList = Annotated[list[float], Field(min_length=7, max_length=7)]
+"""The 7 head joint positions (radians)."""
+AntennasList = Annotated[list[float], Field(min_length=2, max_length=2)]
+"""The antenna positions [right, left] (radians)."""
+
 # ------------------------------------------------------------------
 # Shared enums
 # ------------------------------------------------------------------
@@ -194,14 +203,14 @@ class SetTargetCmd(BaseModel):
     """Set the target head pose (4x4 matrix, flattened)."""
 
     type: Literal["set_target"] = "set_target"
-    head: list[float]
+    head: HeadPoseList
 
 
 class SetHeadJointsCmd(BaseModel):
     """Set the target head joint positions (7 values)."""
 
     type: Literal["set_head_joints"] = "set_head_joints"
-    joints: list[float]
+    joints: HeadJointsList
 
 
 class SetBodyYawCmd(BaseModel):
@@ -215,7 +224,7 @@ class SetAntennasCmd(BaseModel):
     """Set the target antenna positions [right, left] (radians)."""
 
     type: Literal["set_antennas"] = "set_antennas"
-    antennas: list[float]
+    antennas: AntennasList
 
 
 class SetFullTargetCmd(BaseModel):
@@ -227,8 +236,8 @@ class SetFullTargetCmd(BaseModel):
     """
 
     type: Literal["set_full_target"] = "set_full_target"
-    head: list[float] | None = None
-    antennas: list[float] | None = None
+    head: HeadPoseList | None = None
+    antennas: AntennasList | None = None
     body_yaw: float | None = None
 
 
@@ -236,8 +245,8 @@ class GotoTargetCmd(BaseModel):
     """Smooth interpolated goto with optional head, antennas, and body yaw."""
 
     type: Literal["goto_target"] = "goto_target"
-    head: list[float] | None = None
-    antennas: list[float] | None = None
+    head: HeadPoseList | None = None
+    antennas: AntennasList | None = None
     duration: float = 0.5
     body_yaw: float | None = None
 
@@ -1110,8 +1119,8 @@ class UpdateProgressMsg(BaseModel):
 class GotoTaskRequest(BaseModel):
     """A goto target task."""
 
-    head: list[float] | None  # 4x4 flatten pose matrix
-    antennas: list[float] | None  # [right_angle, left_angle] (in rads)
+    head: HeadPoseList | None
+    antennas: AntennasList | None
     duration: float
     method: InterpolationTechnique
     body_yaw: float | None

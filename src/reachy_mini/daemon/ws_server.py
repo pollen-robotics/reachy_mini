@@ -164,8 +164,14 @@ class WSServer(AbstractServer):
 
             if isinstance(msg, TaskRequest):
                 await self._handle_task_request(msg)
-            else:
+                continue
+
+            # A failing command must not end the session: log it and keep
+            # serving this client, as the WebRTC path does.
+            try:
                 self._handle_command(msg)
+            except Exception as e:
+                logger.error(f"WS command error ({msg.type}): {e}")
 
     # ------------------------------------------------------------------
     # Command handling (delegates to Backend.process_command)

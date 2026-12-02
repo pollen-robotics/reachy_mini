@@ -44,11 +44,13 @@ def test_send_command_serializes_a_protocol_model() -> None:
     """A command model goes out as the `{"type": ...}` envelope daemon-side."""
     consumer, channel = _wired()
 
-    assert consumer.send_command(GotoTargetCmd(head=[1.0, 2.0], duration=0.4)) is True
+    head = [float(i) for i in range(16)]  # flattened 4x4 pose
+
+    assert consumer.send_command(GotoTargetCmd(head=head, duration=0.4)) is True
 
     assert json.loads(channel.sent[0]) == {
         "type": "goto_target",
-        "head": [1.0, 2.0],
+        "head": head,
         "duration": 0.4,
     }
 
@@ -61,10 +63,12 @@ def test_send_command_omits_unset_optional_fields() -> None:
     """
     consumer, channel = _wired()
 
-    consumer.send_command(SetFullTargetCmd(head=[1.0]))
+    head = [float(i) for i in range(16)]  # flattened 4x4 pose
+
+    consumer.send_command(SetFullTargetCmd(head=head))
 
     payload = json.loads(channel.sent[0])
-    assert payload == {"type": "set_full_target", "head": [1.0]}
+    assert payload == {"type": "set_full_target", "head": head}
     assert "antennas" not in payload
     assert "body_yaw" not in payload
 
