@@ -881,9 +881,10 @@ class GstMediaServer:
 
         probe_id = pad.add_probe(Gst.PadProbeType.BUFFER, _buffer_probe, None)
 
-        if self._head_wobbler is not None:
-            self._head_wobbler.reset()
-            self._head_wobbler.start()
+        wobbler = self._head_wobbler
+        if wobbler is not None:
+            wobbler.reset()
+            wobbler.start()
 
         self._incoming_audio[peer_id] = {
             "playback_pipeline": self._pipeline_playback,
@@ -946,8 +947,9 @@ class GstMediaServer:
             return
         appsrc.send_event(Gst.Event.new_flush_start())
         appsrc.send_event(Gst.Event.new_flush_stop(reset_time=False))
-        if self._head_wobbler is not None:
-            self._head_wobbler.reset()
+        wobbler = self._head_wobbler
+        if wobbler is not None:
+            wobbler.reset()
         self._logger.info("Flushed incoming audio playback")
 
     @property
@@ -1734,9 +1736,10 @@ class GstMediaServer:
         playbin.set_property("uri", uri)
         playbin.set_property("audio-sink", self._build_audiosink_tee_bin())
 
-        if self._head_wobbler is not None:
-            self._head_wobbler.reset()
-            self._head_wobbler.start()
+        wobbler = self._head_wobbler
+        if wobbler is not None:
+            wobbler.reset()
+            wobbler.start()
 
         self._sound.play(playbin)
         return True
@@ -1749,8 +1752,9 @@ class GstMediaServer:
         self._sound.stop()
 
     def _on_sound_end(self) -> None:
-        if self._head_wobbler is not None:
-            self._head_wobbler.stop()
+        wobbler = self._head_wobbler
+        if wobbler is not None:
+            wobbler.stop()
 
     def _build_audiosink_element(self) -> Optional[Gst.Element]:
         """Build a platform-aware audio sink GStreamer element.
@@ -1819,12 +1823,14 @@ class GstMediaServer:
         PTS on the pipeline clock — audio is playing NOW.
         """
         sample = appsink.pull_sample()
-        if sample is None or self._head_wobbler is None:
+        # Read once: disable_wobbling() may clear the field meanwhile.
+        wobbler = self._head_wobbler
+        if sample is None or wobbler is None:
             return Gst.FlowReturn.OK
         buf = sample.get_buffer()
         data = buf.extract_dup(0, buf.get_size())
         pcm = np.frombuffer(data, dtype=np.float32)
-        self._head_wobbler.feed(pcm, time.monotonic_ns())
+        wobbler.feed(pcm, time.monotonic_ns())
         return Gst.FlowReturn.OK
 
     def _build_audiosink_tee_bin(self) -> Gst.Bin:
@@ -1895,16 +1901,19 @@ class GstMediaServer:
                 yaw_rad)`` for each movement hop.
 
         """
-        if self._head_wobbler is not None:
-            self._head_wobbler.stop()
-        self._head_wobbler = HeadWobbler(callback, sample_rate=self.WOBBLER_SAMPLE_RATE)
+        old, self._head_wobbler = (
+            self._head_wobbler,
+            HeadWobbler(callback, sample_rate=self.WOBBLER_SAMPLE_RATE),
+        )
+        if old is not None:
+            old.close()
         self._logger.info("Head wobbler enabled (daemon-side)")
 
     def disable_wobbling(self) -> None:
         """Disable head wobbling."""
-        if self._head_wobbler is not None:
-            self._head_wobbler.stop()
-            self._head_wobbler = None
+        old, self._head_wobbler = self._head_wobbler, None
+        if old is not None:
+            old.close()
             self._logger.info("Head wobbler disabled (daemon-side)")
 
     def set_message_handler(

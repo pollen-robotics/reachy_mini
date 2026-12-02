@@ -56,6 +56,7 @@ class HeadWobbler:
         self._sway_lock = threading.Lock()
         # Bumped on stop/reset so in-flight GLib timeouts no-op when fired.
         self._generation = 0
+        self._closed = False
 
     def start(self) -> None:
         """Reset DSP and hop generation. Idempotent."""
@@ -71,6 +72,12 @@ class HeadWobbler:
             self._generation += 1
         self._apply_offsets(self._ZERO_OFFSETS)
         logger.debug("Head wobbler stopped")
+
+    def close(self) -> None:
+        """Stop for good: a feed() racing this or coming later moves nothing."""
+        with self._lock:
+            self._closed = True
+        self.stop()
 
     def reset(self) -> None:
         """Cancel pending offsets, recreate DSP state, zero the head."""
@@ -95,13 +102,15 @@ class HeadWobbler:
                 ``play_at_monotonic_ns + i * HOP_MS * 1_000_000``.
 
         """
+        # Read before the DSP so a stop()/reset() during it cancels these hops.
+        with self._lock:
+            if self._closed:
+                return
+            generation = self._generation
         with self._sway_lock:
             results = self.sway.feed(pcm)
         if not results:
             return
-
-        with self._lock:
-            generation = self._generation
 
         hop_ns = self._hop_ms * 1_000_000
         now_ns = time.monotonic_ns()

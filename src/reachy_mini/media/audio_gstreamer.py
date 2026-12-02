@@ -294,12 +294,14 @@ class GStreamerAudio(AudioBase):
         buffer's PTS on the pipeline clock — audio is playing NOW.
         """
         sample = appsink.pull_sample()
-        if sample is None or self._head_wobbler is None:
+        # Read once: disable_wobbling() may clear the field meanwhile.
+        wobbler = self._head_wobbler
+        if sample is None or wobbler is None:
             return Gst.FlowReturn.OK
         buf = sample.get_buffer()
         data = buf.extract_dup(0, buf.get_size())
         pcm = np.frombuffer(data, dtype=np.float32)
-        self._head_wobbler.feed(pcm, time.monotonic_ns())
+        wobbler.feed(pcm, time.monotonic_ns())
         return Gst.FlowReturn.OK
 
     def _build_audiosink_tee_bin(self) -> Gst.Bin:
@@ -471,8 +473,9 @@ class GStreamerAudio(AudioBase):
     def _on_bus_message(
         self, bus: Gst.Bus, msg: Gst.Message, pipeline: Gst.Pipeline
     ) -> bool:
-        if msg.type == Gst.MessageType.EOS and self._head_wobbler is not None:
-            self._head_wobbler.stop()
+        wobbler = self._head_wobbler
+        if msg.type == Gst.MessageType.EOS and wobbler is not None:
+            wobbler.stop()
         return super()._on_bus_message(bus, msg, pipeline)
 
     def _dump_latency(self) -> None:
@@ -490,24 +493,27 @@ class GStreamerAudio(AudioBase):
 
     def start_playing(self) -> None:
         """Start the playback pipeline so ``push_audio_sample`` can feed data."""
-        if self._head_wobbler is not None:
-            self._head_wobbler.start()
+        wobbler = self._head_wobbler
+        if wobbler is not None:
+            wobbler.start()
         self._appsrc_pts = -1
         self._pipeline.set_state(Gst.State.PLAYING)
         GLib.timeout_add_seconds(5, self._dump_latency)
 
     def stop_playing(self) -> None:
         """Stop the playback pipeline."""
-        if self._head_wobbler is not None:
-            self._head_wobbler.stop()
+        wobbler = self._head_wobbler
+        if wobbler is not None:
+            wobbler.stop()
         self._appsrc_pts = -1
         self._pipeline.set_state(Gst.State.NULL)
         self._sound.stop()
 
     def clear_player(self) -> None:
         """Drop all queued playback audio immediately (barge-in)."""
-        if self._head_wobbler is not None:
-            self._head_wobbler.reset()
+        wobbler = self._head_wobbler
+        if wobbler is not None:
+            wobbler.reset()
         if self._appsrc is not None:
             self._appsrc_pts = -1
             # Paused so the mixer can't push into the flush: FLUSHING would
@@ -573,15 +579,17 @@ class GStreamerAudio(AudioBase):
         playbin.set_property("uri", uri)
 
         playbin.set_property("audio-sink", self._build_audiosink_tee_bin())
-        if self._head_wobbler is not None:
-            self._head_wobbler.reset()
-            self._head_wobbler.start()
+        wobbler = self._head_wobbler
+        if wobbler is not None:
+            wobbler.reset()
+            wobbler.start()
 
         self._sound.play(playbin)
 
     def _on_sound_end(self) -> None:
-        if self._head_wobbler is not None:
-            self._head_wobbler.stop()
+        wobbler = self._head_wobbler
+        if wobbler is not None:
+            wobbler.stop()
 
     def upload_sound(self, sound_file: str) -> str:
         """No-op for the local backend — the file is already accessible.
@@ -628,22 +636,26 @@ class GStreamerAudio(AudioBase):
                 yaw_rad)`` for each movement hop.
 
         """
-        if self._head_wobbler is not None:
-            self._head_wobbler.stop()
-        self._head_wobbler = HeadWobbler(callback, sample_rate=self.SAMPLE_RATE)
+        old, self._head_wobbler = (
+            self._head_wobbler,
+            HeadWobbler(callback, sample_rate=self.SAMPLE_RATE),
+        )
+        if old is not None:
+            old.close()
         self.logger.info("Head wobbler enabled")
 
     def disable_wobbling(self) -> None:
         """Disable head wobbling."""
-        if self._head_wobbler is not None:
-            self._head_wobbler.stop()
-            self._head_wobbler = None
+        old, self._head_wobbler = self._head_wobbler, None
+        if old is not None:
+            old.close()
             self.logger.info("Head wobbler disabled")
 
     def cleanup(self) -> None:
         """Release all resources (pipelines, USB devices)."""
-        if self._head_wobbler is not None:
-            self._head_wobbler.stop()
+        wobbler = self._head_wobbler
+        if wobbler is not None:
+            wobbler.stop()
         self._doa.close()
 
     def __del__(self) -> None:
