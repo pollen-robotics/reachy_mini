@@ -60,8 +60,9 @@ This connects to the robot and makes the head nod with antenna movement. If this
 3. Are you sending valid poses?
 
 **Check:**
-```python
-print(mini.get_motor_status())  # Check if motors enabled
+```bash
+# HOST: localhost on Lite, reachy-mini.local (or the robot's IP) on Wireless
+curl http://<HOST>:8000/api/motors/status  # "mode" should be "enabled"
 ```
 
 **Fix:**
@@ -103,8 +104,8 @@ See `safe-torque.md` for the workaround when enabling/disabling motor subsets.
 ### Daemon logs (Lite)
 ```bash
 # If running in terminal, logs appear there
-# Otherwise run with verbose flag
-reachy-mini-daemon --verbose
+# Otherwise run with debug logging
+reachy-mini-daemon --log-level DEBUG
 ```
 
 ### Daemon logs (Wireless)
