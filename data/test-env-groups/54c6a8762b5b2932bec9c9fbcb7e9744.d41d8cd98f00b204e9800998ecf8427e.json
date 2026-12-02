@@ -1,1 +1,1 @@
-{"id":"54c6a8762b5b2932bec9c9fbcb7e9744.d41d8cd98f00b204e9800998ecf8427e","fullName":"tests.unit_tests.test_daemon#test_cors_origin_regex","name":"test_cors_origin_regex","status":"passed","testResultsByEnv":{"default":"181857364f3877783ea5981e0a3cac70"}}
+{"id":"54c6a8762b5b2932bec9c9fbcb7e9744.d41d8cd98f00b204e9800998ecf8427e","fullName":"tests.unit_tests.test_daemon#test_cors_origin_regex","name":"test_cors_origin_regex","status":"passed","testResultsByEnv":{"default":"14260c57b6aebca2d00a96d72d62daef"}}
