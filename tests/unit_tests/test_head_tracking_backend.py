@@ -4,6 +4,7 @@ import time
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from scipy.spatial.transform import Rotation as R
 
 from reachy_mini.daemon.backend.mockup_sim.backend import MockupSimBackend
@@ -245,7 +246,7 @@ def test_tracking_sustained_loss_hands_head_back_to_client() -> None:
     backend._tracking_aim = target.copy()
     backend._last_face_seen = time.monotonic() - (backend._tracking_lost_timeout + 1.0)
 
-    for _ in range(100):
+    for _ in range(200):
         backend.step_head_tracking()
 
     assert backend._tracking_enabled is True
@@ -260,6 +261,33 @@ def test_tracking_sustained_loss_hands_head_back_to_client() -> None:
     client_pose[2, 3] = 0.005
     backend.set_target_head_pose(client_pose)
     assert backend.ik_required is True
+
+
+def test_tracking_release_eases_back_to_client_pose() -> None:
+    """Releasing the head after a loss must not snap to the client pose."""
+    backend = _make_backend()
+    kinematics = DummyKinematics()
+    backend.head_kinematics = kinematics  # type: ignore[assignment]
+    backend._tracker = DummyTracker()  # type: ignore[assignment]
+    backend._tracking_enabled = True
+    backend._tracking_weight = 1.0
+    backend._tracking_target_pose = np.eye(4, dtype=np.float64)
+    backend._tracking_aim = np.eye(4, dtype=np.float64)
+    backend._last_face_seen = time.monotonic() - (backend._tracking_lost_timeout + 1.0)
+    client_pose = np.eye(4, dtype=np.float64)
+    client_pose[:3, :3] = R.from_euler("z", 0.3).as_matrix()
+    backend.target_head_pose = client_pose
+
+    yaws = [0.0]  # the head starts on the neutral aim
+    for _ in range(200):
+        backend.step_head_tracking()
+        backend.update_target_head_joints_from_ik()
+        assert kinematics.pose is not None
+        yaws.append(R.from_matrix(kinematics.pose[:3, :3]).as_euler("xyz")[2])
+
+    assert backend._tracking_aim is None
+    assert yaws[-1] == pytest.approx(0.3)
+    assert np.abs(np.diff(yaws)).max() < 0.1
 
 
 def test_enable_head_tracking_weight_zero_pauses_without_stopping() -> None:

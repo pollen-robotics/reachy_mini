@@ -763,7 +763,10 @@ class Backend:
             if face_lost and np.allclose(
                 self._tracking_aim, self.INIT_HEAD_POSE, atol=1e-3
             ):
-                self.clear_tracking_aim()
+                # Fade the weight out so the head eases back to the client pose.
+                self._tracking_weight *= 1.0 - self._tracking_alpha
+                if self._tracking_weight < 1e-3:
+                    self.clear_tracking_aim()
 
     def set_tracking_face(
         self,
