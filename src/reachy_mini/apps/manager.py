@@ -1,19 +1,21 @@
 """App management for Reachy Mini."""
 
 import asyncio
+import contextlib
+import json
 import logging
 import os
 import signal
 import time
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
-import numpy as np
+import platformdirs
 import psutil
 from pydantic import BaseModel
 
-from reachy_mini.daemon.backend.robot import RobotBackend
 from reachy_mini.daemon.telemetry import app_id_for, telemetry
 from reachy_mini.io.protocol import MotorControlMode
 from reachy_mini.utils.interpolation import distance_between_poses
@@ -63,6 +65,30 @@ def _get_catalog_app_key(app: AppInfo) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _running_apps_dir() -> Path:
+    """Return the directory of app records: one file per daemon of this user.
+
+    Host-wide rather than per venv, so any next daemon (plain, desktop or
+    wireless, whatever its venv) finds an app a dead daemon left behind.
+    """
+    return Path(platformdirs.user_config_dir("reachy_mini")) / "running_apps"
+
+
+def _running_app_file() -> Path:
+    """Record of the app this daemon spawned."""
+    return _running_apps_dir() / f"{os.getpid()}.json"
+
+
+def _same_process(pid: int, create_time: float) -> psutil.Process | None:
+    """Return the process if ``pid`` is still the one started at ``create_time``."""
+    try:
+        proc = psutil.Process(pid)
+        # create_time is rounded (Linux: clock ticks); 1 s is far below pid reuse time.
+        return proc if abs(proc.create_time() - create_time) < 1.0 else None
+    except psutil.Error:
+        return None
+
+
 class AppManager:
     """Manager for Reachy Mini apps."""
 
@@ -79,6 +105,66 @@ class AppManager:
         self.desktop_app_daemon = desktop_app_daemon
         self.running_on_wireless = wireless_version
         self.daemon = daemon
+        self._kill_orphaned_apps()
+
+    def _kill_orphaned_apps(self) -> None:
+        """Kill apps left running by daemons that died without stopping them.
+
+        Portable stand-in for PR_SET_PDEATHSIG (Linux only): the orphan would
+        otherwise keep running next to the new daemon.
+        """
+        try:
+            paths = list(_running_apps_dir().glob("*.json"))
+        except OSError:
+            return
+        for path in paths:
+            try:
+                record = json.loads(path.read_text())
+                if _same_process(record["daemon_pid"], record["daemon_create_time"]):
+                    continue  # Its daemon is alive (e.g. a second daemon on this host).
+                app = _same_process(record["pid"], record["create_time"])
+            except OSError:
+                continue
+            except (ValueError, KeyError, TypeError):
+                app = None  # Unreadable record (writes are atomic): drop it.
+            with contextlib.suppress(OSError):
+                path.unlink()
+            if app is not None:
+                self._kill_orphan(app)
+
+    def _kill_orphan(self, app: psutil.Process) -> None:
+        """Kill an orphaned app and its children, and wait for them to exit."""
+        self.logger.warning(
+            f"Killing app left running by a dead daemon (PID {app.pid})"
+        )
+        # Straight kill: Python apps only clean up on SIGINT, and that cleanup
+        # would talk to the dead daemon.
+        try:
+            procs = [app, *app.children(recursive=True)]
+        except psutil.Error:
+            procs = [app]
+        for proc in procs:
+            with contextlib.suppress(psutil.Error):
+                proc.kill()
+        psutil.wait_procs(procs, timeout=3)
+
+    def _record_running_app(self, pid: int) -> None:
+        """Persist the app's identity so the next daemon can kill it if we die."""
+        try:
+            me = psutil.Process()
+            record = {
+                "pid": pid,
+                "create_time": psutil.Process(pid).create_time(),
+                "daemon_pid": me.pid,
+                "daemon_create_time": me.create_time(),
+            }
+            path = _running_app_file()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(record))
+            os.replace(tmp, path)  # Atomic: never seen half-written.
+        except (OSError, psutil.Error) as e:
+            self.logger.warning(f"Could not record running app: {e}")
 
     async def close(self) -> None:
         """Clean up the AppManager, stopping any running app."""
@@ -232,6 +318,8 @@ class AppManager:
                 self.daemon.robot_app_lock.release_local(app_name)
             raise
 
+        self._record_running_app(process.pid)
+
         # Create status and monitor task
         status = AppStatus(
             info=AppInfo(name=app_name, source_kind=SourceKind.INSTALLED),
@@ -242,6 +330,7 @@ class AppManager:
         started_at = time.monotonic()
         stop_requested = asyncio.Event()
         telemetry.capture("robot_app_started", app_id=app_id)
+        telemetry.session_begin(f"app:{app_name}", "python_app", app_id)
 
         async def monitor_process() -> None:
             """Monitor the subprocess and update status."""
@@ -300,13 +389,19 @@ class AppManager:
                             f"Last stderr output:\n{error_msg}"
                         )
             finally:
+                with contextlib.suppress(OSError):
+                    _running_app_file().unlink(missing_ok=True)
                 # Always release the robot lock when the subprocess exits, no
                 # matter how: clean exit, crash, SIGKILL, OOM, or cancellation
                 # of this monitor task. Idempotent — stop_current_app's own
-                # release is fine too.
+                # release is fine too. A requested stop skips the daemon's idle
+                # reset: stop_current_app resets the robot itself.
                 if self.daemon is not None:
-                    self.daemon.robot_app_lock.release_local(app_name)
+                    self.daemon.robot_app_lock.release_local(
+                        app_name, cleaned_up=stop_requested.is_set()
+                    )
                 exit_code = process.returncode
+                telemetry.session_end(f"app:{app_name}")
                 telemetry.capture(
                     "robot_app_stopped",
                     app_id=app_id,
@@ -375,41 +470,39 @@ class AppManager:
                 pass
 
         # Return to zero after an app stops, unless the app left it asleep.
-        if self.daemon is not None and self.daemon.backend is not None:
-            backend = self.daemon.backend
-            _, _, dist_to_sleep = distance_between_poses(
-                backend.get_current_head_pose(), backend.SLEEP_HEAD_POSE
-            )
-            if dist_to_sleep <= SLEEP_POSE_MAGIC_DISTANCE:
-                # pose check only; ensure limp (idempotent)
-                backend.set_motor_control_mode(MotorControlMode.Disabled)
-                self.logger.getChild("runner").info(
-                    "Robot is asleep; leaving it limp in the sleep pose."
-                )
-            else:
-                if isinstance(backend, RobotBackend):
-                    backend.enable_motors()
-
+        try:
+            if self.daemon is not None and self.daemon.backend is not None:
+                backend = self.daemon.backend
                 try:
-                    from reachy_mini.reachy_mini import (
-                        INIT_ANTENNAS_JOINT_POSITIONS,
-                        INIT_HEAD_POSE,
+                    # Stop the app's move first: the asleep branch below would leave it
+                    # running and holding the move guard (#1401).
+                    await backend.stop_running_move()
+                    _, _, dist_to_sleep = distance_between_poses(
+                        backend.get_current_head_pose(), backend.SLEEP_HEAD_POSE
                     )
-
-                    self.logger.getChild("runner").info(
-                        "Returning robot to zero position"
-                    )
-                    await backend.goto_target(
-                        head=INIT_HEAD_POSE,
-                        antennas=np.array(INIT_ANTENNAS_JOINT_POSITIONS),
-                        duration=1.0,
-                    )
+                    if dist_to_sleep <= SLEEP_POSE_MAGIC_DISTANCE:
+                        # pose check only; ensure limp (idempotent)
+                        backend.set_motor_control_mode(MotorControlMode.Disabled)
+                        self.logger.getChild("runner").info(
+                            "Robot is asleep; leaving it limp in the sleep pose."
+                        )
+                    else:
+                        self.logger.getChild("runner").info(
+                            "Returning robot to zero position"
+                        )
+                        # Not a bare goto: the app may have left gravity
+                        # compensation, limp motors or head tracking behind.
+                        await backend.reset_to_init()
                 except Exception as e:
                     self.logger.getChild("runner").warning(
                         f"Could not return to zero position: {e}"
                     )
-
-        self.current_app = None
+                    # The idle reset was skipped for this requested stop: fall
+                    # back to it so the robot isn't left in whatever state the
+                    # app (or the failed lift) left behind.
+                    backend.request_idle_reset()
+        finally:
+            self.current_app = None
 
     async def restart_current_app(self, keep_remote: bool = False) -> AppStatus:
         """Restart the current app.

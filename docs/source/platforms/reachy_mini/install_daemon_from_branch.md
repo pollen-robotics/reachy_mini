@@ -36,7 +36,7 @@
    ```bash
    uv venv --python /venvs/mini_daemon/bin/python .venv
    source .venv/bin/activate
-   uv sync --extra gstreamer --extra wireless-version
+   uv sync --extra wireless-version
    ```
 
 4. **Stop the system daemon service:**
@@ -75,7 +75,7 @@ Now you can modify the code in `~/reachy_mini` and test your changes without aff
 3. **Install the specific branch:**
    ```bash
    pip install --no-cache-dir --force-reinstall \
-     "reachy_mini[gstreamer,wireless-version] @ git+https://github.com/pollen-robotics/reachy_mini.git@<branch-name>"
+     "reachy_mini[wireless-version] @ git+https://github.com/pollen-robotics/reachy_mini.git@<branch-name>"
    ```
    Replace `<branch-name>` with the branch you want to test (e.g., `develop`, `feature/my-feature`, `bugfix/issue-123`).
 

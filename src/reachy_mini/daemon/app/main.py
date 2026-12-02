@@ -22,6 +22,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 
+from reachy_mini import __version__
 from reachy_mini.apps.manager import AppManager
 from reachy_mini.apps.sources.hf_auth import adopt_legacy_login
 from reachy_mini.daemon import startup_app_config
@@ -41,24 +42,30 @@ from reachy_mini.daemon.app.routers import (
     media,
     motors,
     move,
+    nfc,
     sdk_ws,
     state,
     telemetry,
     volume,
 )
 from reachy_mini.daemon.app.startup_app import (
+    arm_startup_app_at_boot,
     ensure_startup_app_installed,
     make_startup_app_launcher,
-    watch_antennas_for_startup_app,
+    update_conversation_app_after_daemon_update,
 )
 from reachy_mini.daemon.daemon import Daemon
 from reachy_mini.daemon.telemetry import telemetry as daemon_telemetry
-from reachy_mini.daemon.utils import SimulationMode
 from reachy_mini.media.audio_utils import (
     check_reachymini_asoundrc,
     write_asoundrc_to_home,
 )
-from reachy_mini.motion.recorded_move import preload_default_datasets
+from reachy_mini.motion.recorded_move import (
+    preload_default_datasets,
+    refresh_cached_default_datasets,
+)
+from reachy_mini.nfc import NfcReader
+from reachy_mini.utils.daemon import SimulationMode
 from reachy_mini.utils.discovery import MdnsServiceRegistration
 from reachy_mini.utils.wireless_version.startup_check import (
     run_wireless_startup_checks,
@@ -84,6 +91,9 @@ class Args:
 
     serialport: str = "auto"
     hardware_config_filepath: str | None = None
+
+    nfc_enabled: bool = True
+    nfc_port: str = "auto"
 
     sim: bool = False
     mockup_sim: bool = False
@@ -123,6 +133,14 @@ def _resolve_bind_host(args: Args) -> str:
     return "0.0.0.0" if args.wireless_version else "127.0.0.1"
 
 
+def nfc_reader_wanted(args: Args) -> bool:
+    """Whether the daemon runs the NFC reader.
+
+    Not in simulation: there is no robot, so no accessory board to look for.
+    """
+    return args.nfc_enabled and not (args.sim or args.mockup_sim)
+
+
 def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> FastAPI:
     """Create and configure the FastAPI application."""
 
@@ -136,8 +154,6 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
         # process.
         app.state.daemon.set_rpc_loop(asyncio.get_running_loop())
         dataset_updater_task: asyncio.Task[None] | None = None
-        # Held on app.state so the /apps/startup-app endpoint can re-arm it live.
-        app.state.startup_app_antenna_watcher_task = None
 
         mdns = MdnsServiceRegistration(
             args.robot_name,
@@ -159,6 +175,16 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
         async def dataset_updater(interval_hours: float) -> None:
             """Background task that periodically checks for dataset updates."""
             interval_seconds = interval_hours * 3600
+            # Once at startup too: every restart resets the wait below, so a
+            # robot restarted daily never got past it and kept its old copies.
+            # --preload-datasets already fetches the latest at startup.
+            if not args.preload_datasets:
+                try:
+                    await asyncio.get_event_loop().run_in_executor(
+                        None, refresh_cached_default_datasets
+                    )
+                except Exception as e:
+                    logger.warning(f"Startup dataset refresh failed: {e}")
             while True:
                 try:
                     await asyncio.sleep(interval_seconds)
@@ -191,6 +217,12 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
             # long download/install doesn't leave it awake and idle. The wireless
             # unit boots asleep (--no-wake-up-on-start), so the app is started by
             # a one-shot hook on the first wake-up rather than here.
+            if args.wireless_version:
+                # Before the startup app: it may be the app being updated.
+                await update_conversation_app_after_daemon_update(
+                    app.state.app_manager, __version__
+                )
+
             on_wake_up_callback = None
             startup_app = startup_app_config.get_startup_app()
             startup_app_ready = False
@@ -224,15 +256,8 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
                 and startup_app_ready
                 and app.state.daemon.backend is not None
             ):
-                app.state.startup_app_antenna_watcher_task = asyncio.create_task(
-                    watch_antennas_for_startup_app(
-                        app.state.app_manager,
-                        app.state.daemon,
-                        startup_app,
-                    )
-                )
-                logger.info(
-                    f"Startup app antenna watcher started for app: {startup_app}"
+                await arm_startup_app_at_boot(
+                    app.state.app_manager, app.state.daemon, startup_app
                 )
 
             # Register mDNS service only after the daemon is ready
@@ -268,6 +293,16 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
 
                 daemon_instance.backend.set_robot_name_callback(_apply_robot_name_live)
 
+            # Start the NFC reader unless it was switched off.
+            if (
+                app.state.nfc_reader is not None
+                and startup_app_config.get_nfc_enabled()
+            ):
+                try:
+                    app.state.nfc_reader.start()
+                except Exception as e:
+                    logger.warning(f"Failed to start NFC reader: {e}")
+
             yield
         finally:
             # Cancel dataset updater task if running
@@ -279,7 +314,7 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
                     pass
 
             # Cancel startup app antenna watcher before closing the app manager.
-            antenna_watcher_task = app.state.startup_app_antenna_watcher_task
+            antenna_watcher_task = app.state.daemon.startup_app_watcher_task
             if antenna_watcher_task and not antenna_watcher_task.done():
                 antenna_watcher_task.cancel()
                 try:
@@ -289,6 +324,13 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
 
             # Unregister mDNS service
             mdns.unregister()
+
+            # stop() joins the reader thread: keep it off the event loop.
+            if app.state.nfc_reader is not None:
+                try:
+                    await asyncio.to_thread(app.state.nfc_reader.stop)
+                except Exception as e:
+                    logger.exception(f"Error stopping NFC reader: {e}")
 
             # Ensure cleanup happens even if there's an exception
             try:
@@ -337,6 +379,18 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
     # wire the JSON-RPC app relay (apps.* + conversation.* over the DataChannel).
     app.state.daemon.app_manager = app.state.app_manager
 
+    # An explicit --nfc-port that names the motor port is refused.
+    app.state.nfc_reader = (
+        NfcReader(
+            port=args.nfc_port,
+            motor_port=None if args.serialport == "auto" else args.serialport,
+        )
+        if nfc_reader_wanted(args)
+        else None
+    )
+    # Served over WebRTC as nfc.* by the JSON-RPC relay.
+    app.state.daemon.nfc_reader = app.state.nfc_reader
+
     router = APIRouter(prefix="/api")
     router.include_router(apps.router)
     router.include_router(audio_config.router)
@@ -347,6 +401,7 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
     router.include_router(media.router)
     router.include_router(motors.router)
     router.include_router(move.router)
+    router.include_router(nfc.router)
     router.include_router(state.router)
     router.include_router(telemetry.router)
     router.include_router(volume.router)
@@ -555,7 +610,12 @@ def configure_root_logging(log_level: str, log_file: str | None = None) -> None:
         root_logger.addHandler(file_handler)
 
 
-_POLLING_PATHS = ("/health-check", "/api/hf-auth/relay-status")
+_POLLING_PATHS = (
+    "/health-check",
+    "/api/hf-auth/relay-status",
+    "/api/nfc/status",
+    "/api/nfc/tag",
+)
 _OAUTH_CALLBACK_PATH = "/api/hf-auth/oauth/callback"
 
 # Hub embeds provider text or stored token lines in these messages.
@@ -757,6 +817,20 @@ def main() -> None:
         default=default_hw_config_path,
         help=f"Path to the hardware configuration YAML file (default: {default_hw_config_path}).",
     )
+    # Optional NFC reader accessory
+    parser.add_argument(
+        "--no-nfc",
+        action="store_false",
+        dest="nfc_enabled",
+        help="Disable the optional NFC reader accessory (default: enabled, "
+        "except in simulation).",
+    )
+    parser.add_argument(
+        "--nfc-port",
+        type=str,
+        default=default_args.nfc_port,
+        help="Serial port for the NFC reader (default: auto-detect).",
+    )
     # Simulation mode
     parser.add_argument(
         "--sim",
@@ -862,7 +936,7 @@ def main() -> None:
         "--kinematics-engine",
         type=str,
         default=default_args.kinematics_engine,
-        choices=["Placo", "NN", "AnalyticalKinematics"],
+        choices=["Placo", "AnalyticalKinematics"],
         help="Set the kinematics engine (default: AnalyticalKinematics).",
     )
     # FastAPI server options

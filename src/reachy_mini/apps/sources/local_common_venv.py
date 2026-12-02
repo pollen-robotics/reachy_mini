@@ -464,7 +464,8 @@ async def install_package(
         logger: Logger for progress output.
         wireless_version: Whether running on wireless version.
         desktop_app_daemon: Whether running as desktop app daemon.
-        force_reinstall: If True, force reinstall even if already installed (for updates).
+        force_reinstall: If True, reinstall the app even if already installed
+            (for updates). With uv its dependencies are left as they are.
 
     """
     # Check if uv is available
@@ -661,11 +662,15 @@ async def install_package(
                 str(python_path),
             ]
             if force_reinstall:
-                install_cmd.append("--force-reinstall")
+                # Only the app: --force-reinstall re-resolves every dep from the
+                # index, swapping the venv's reachy-mini for the latest stable.
+                install_cmd += ["--reinstall-package", app.name]
             install_cmd.append(target)
         else:
             install_cmd = [str(python_path), "-m", "pip", "install"]
             if force_reinstall:
+                # shortcut: pip has no per-package reinstall, so deps are
+                # re-resolved too; only hit when uv is missing.
                 install_cmd.append("--force-reinstall")
             install_cmd.append(target)
 
@@ -687,7 +692,7 @@ async def install_package(
         if use_uv:
             install_cmd = ["uv", "pip", "install", "--python", sys.executable]
             if force_reinstall:
-                install_cmd.append("--force-reinstall")
+                install_cmd += ["--reinstall-package", app.name]
             install_cmd.append(target)
         else:
             install_cmd = [sys.executable, "-m", "pip", "install"]

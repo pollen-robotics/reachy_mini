@@ -1,25 +1,28 @@
 import asyncio
+import json
+import os
 import threading
 from pathlib import Path
 from threading import Event
-import time
 import pytest
 import uvicorn
 
 from reachy_mini import ReachyMiniApp
-from reachy_mini.apps import AppInfo, SourceKind
+from reachy_mini.apps import AppInfo, SourceKind, manager
 from reachy_mini.apps.manager import AppManager, AppState
 from reachy_mini.apps.sources import local_common_venv
 from reachy_mini.daemon.app.main import Args, create_app
 from reachy_mini.daemon.daemon import Daemon
 from reachy_mini.reachy_mini import ReachyMini
 
+pytestmark = pytest.mark.usefixtures("no_daemon_mdns_advertising")
+
 
 @pytest.mark.asyncio
 async def test_app() -> None:
     class MockApp(ReachyMiniApp):
         def run(self, reachy_mini: ReachyMini, stop_event: Event) -> None:
-            time.sleep(1)  # Simulate some processing time
+            reachy_mini.get_current_joint_positions()  # use the robot, then return
 
     args = Args(
         sim=True,
@@ -145,10 +148,10 @@ async def test_faulty_app() -> None:
         status = await app_mngr.start_app("faulty_app", media_backend="no_media")
 
         success = False
-        for _ in range(10):
+        for _ in range(100):  # same 10 s budget, polled finely
             status = await app_mngr.current_app_status()
             if status is None or status.state in (AppState.STARTING, AppState.RUNNING):
-                await asyncio.sleep(1.0)
+                await asyncio.sleep(0.1)
                 continue
 
             if status is not None and status.state == AppState.ERROR:
@@ -171,6 +174,7 @@ async def test_faulty_app() -> None:
 @pytest.mark.asyncio
 async def test_start_app_scrubs_leaking_env_vars(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """The app subprocess must not inherit env vars pointing at the daemon's venv.
 
@@ -193,6 +197,7 @@ async def test_start_app_scrubs_leaking_env_vars(
 
     class _FakeProcess:
         returncode = 0
+        pid = os.getpid()
 
         def __init__(self) -> None:
             self.stdout = asyncio.StreamReader()
@@ -208,6 +213,7 @@ async def test_start_app_scrubs_leaking_env_vars(
         return _FakeProcess()
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(manager, "_running_apps_dir", lambda: tmp_path)
     monkeypatch.setattr(
         local_common_venv, "get_app_module", lambda *a, **k: "some_app.main"
     )
@@ -218,6 +224,9 @@ async def test_start_app_scrubs_leaking_env_vars(
     app_mngr = AppManager()
     await app_mngr.start_app("some_app")
     try:
+        # Read before the monitor task runs: it deletes the record on exit.
+        record = json.loads((tmp_path / f"{os.getpid()}.json").read_text())
+        assert record["pid"] == os.getpid()
         assert captured_env, "subprocess was never launched"
         for key in leaking:
             assert key not in captured_env, (
@@ -227,3 +236,28 @@ async def test_start_app_scrubs_leaking_env_vars(
         assert "PATH" in captured_env
     finally:
         await app_mngr.stop_current_app()
+
+
+def test_settings_app_rejects_cross_site_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The app web server blocks DNS rebinding and cross-site writes like the daemon."""
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(ReachyMiniApp, "_check_daemon_on_localhost", staticmethod(lambda *a, **k: True))
+
+    class WebApp(ReachyMiniApp):
+        custom_app_url = "http://0.0.0.0:7860/"
+
+        def run(self, reachy_mini, stop_event) -> None:  # type: ignore[no-untyped-def]
+            pass
+
+    app = WebApp()
+    assert app.settings_app is not None
+    app.settings_app.post("/play_sound")(lambda: {"ok": True})
+    client = TestClient(app.settings_app, base_url="http://reachy-mini.local:7860")
+
+    assert client.post("/play_sound", headers={"origin": "http://reachy-mini.local:7860"}).status_code == 200
+    assert client.post("/play_sound").status_code == 200
+    assert client.post("/play_sound", headers={"origin": "https://evil.example"}).status_code == 403
+    assert client.post("/play_sound", headers={"host": "evil.example"}).status_code == 400
