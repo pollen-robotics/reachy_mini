@@ -27,7 +27,7 @@ dependencies = [
     "jinja2",
     "libusb_package>=1.0.26.3",
     "numpy>=2.2.5",
-    "onnxruntime==1.27.0",
+    "onnxruntime>=1.27,<2",
     # pip vendors its own CA bundle; updating certifi alone does not protect it.
     "pip>=26.2.2",
     "platformdirs",
