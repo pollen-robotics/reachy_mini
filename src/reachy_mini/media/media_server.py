@@ -409,9 +409,6 @@ class GstMediaServer:
         self._incoming_audio: Dict[str, Dict[str, Any]] = {}
         self._sound = SoundPlaybin(self._logger, on_end=self._on_sound_end)
         self._head_wobbler: Optional[HeadWobbler] = None
-        # Guards _head_wobbler between the wobbler appsink callback
-        # (GStreamer streaming thread) and (dis|en)able_wobbling.
-        self._head_wobbler_lock = Lock()
         self._pipeline_playback: Optional[Gst.Pipeline] = None
         # Software AEC: set in _configure_audio; the probe is created there and
         # reused across per-peer playback pipelines (see _on_consumer_pad_added).
@@ -1755,8 +1752,9 @@ class GstMediaServer:
         self._sound.stop()
 
     def _on_sound_end(self) -> None:
-        if self._head_wobbler is not None:
-            self._head_wobbler.stop()
+        wobbler = self._head_wobbler
+        if wobbler is not None:
+            wobbler.stop()
 
     def _build_audiosink_element(self) -> Optional[Gst.Element]:
         """Build a platform-aware audio sink GStreamer element.
@@ -1825,18 +1823,14 @@ class GstMediaServer:
         PTS on the pipeline clock — audio is playing NOW.
         """
         sample = appsink.pull_sample()
-        if sample is None:
+        # Read once: disable_wobbling() may clear the field meanwhile.
+        wobbler = self._head_wobbler
+        if sample is None or wobbler is None:
             return Gst.FlowReturn.OK
-        # Held until feed() returns, so (dis|en)able_wobbling cannot stop
-        # this wobbler mid-feed: hops scheduled after its stop() would fire.
-        with self._head_wobbler_lock:
-            wobbler = self._head_wobbler
-            if wobbler is None:
-                return Gst.FlowReturn.OK
-            buf = sample.get_buffer()
-            data = buf.extract_dup(0, buf.get_size())
-            pcm = np.frombuffer(data, dtype=np.float32)
-            wobbler.feed(pcm, time.monotonic_ns())
+        buf = sample.get_buffer()
+        data = buf.extract_dup(0, buf.get_size())
+        pcm = np.frombuffer(data, dtype=np.float32)
+        wobbler.feed(pcm, time.monotonic_ns())
         return Gst.FlowReturn.OK
 
     def _build_audiosink_tee_bin(self) -> Gst.Bin:
@@ -1907,21 +1901,19 @@ class GstMediaServer:
                 yaw_rad)`` for each movement hop.
 
         """
-        new = HeadWobbler(callback, sample_rate=self.WOBBLER_SAMPLE_RATE)
-        # Swap under the lock, stop outside it: stop() calls back into the
-        # offsets callback, and no feed() on the old wobbler is in flight now.
-        with self._head_wobbler_lock:
-            old, self._head_wobbler = self._head_wobbler, new
+        old, self._head_wobbler = (
+            self._head_wobbler,
+            HeadWobbler(callback, sample_rate=self.WOBBLER_SAMPLE_RATE),
+        )
         if old is not None:
-            old.stop()
+            old.close()
         self._logger.info("Head wobbler enabled (daemon-side)")
 
     def disable_wobbling(self) -> None:
         """Disable head wobbling."""
-        with self._head_wobbler_lock:
-            old, self._head_wobbler = self._head_wobbler, None
+        old, self._head_wobbler = self._head_wobbler, None
         if old is not None:
-            old.stop()
+            old.close()
             self._logger.info("Head wobbler disabled (daemon-side)")
 
     def set_message_handler(
