@@ -1,0 +1,121 @@
+# NFC Hats
+
+Snap a hat onto Reachy Mini's head and it becomes that character: the hat switches the robot to the personality written on it. Take the hat off and Reachy goes back to the personality it had before.
+
+![NFC Hats](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/nfc-hats.png)
+
+## What's in the pack
+
+The [Accessory Pack](https://store.pollen-robotics.com/products/reachy-mini-accessory-pack) contains:
+
+- **1 NFC upgrade module**: a 3D-printed part with built-in magnets, an electronic board with the NFC reader, and a USB cable. It fits inside Reachy Mini's head with a few screws, no glue needed.
+- **3 magnetic hats** with built-in NFC tags: a chef hat, a crown (with its gems) and a pirate hat (with its feather).
+- **4 extra NFC tags and 8 magnets**, to make your own accessories.
+
+![Accessory Pack contents](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/accessory-pack-contents.png)
+
+Each hat comes linked to a personality of the conversation app:
+
+| Hat | Personality |
+|---|---|
+| Chef hat | Chef Bot Appétit |
+| Crown | Queen Antennette |
+| Pirate hat | Captain Circuit |
+
+This is only a starting point: you can link any hat to any personality, including the ones you create yourself, and erase it to start over.
+
+Compatible with Reachy Mini (Wireless) and Reachy Mini Lite. It needs the robot software 1.15.0 or newer and the conversation app 1.3.0 or newer: update them from the [mobile app](../platforms/mobile_app/using.md) or [Reachy Mini Control](../platforms/reachy_mini_lite/usage.md).
+
+## Installation
+
+<!-- TODO: add the installation video here. -->
+
+The NFC module goes inside the head, between the head board and the USB cable coming from the body.
+
+1. Switch Reachy Mini off and unplug it, then open its head.
+2. Unplug the USB cable coming from the body from the head board, and plug it into the NFC board's **J4** port. Connect the NFC board's **J1** port to the head board with the module's USB cable.
+
+   ![NFC module plugged](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/nfc-install-1-plug.jpg)
+
+3. Clip the NFC module onto the head shell.
+
+   ![NFC module clipped to the shell](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/nfc-install-2-clip.jpg)
+
+4. Put the microphone back in place, on top of the NFC module.
+
+   ![Microphone on top of the NFC module](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/nfc-install-3-mic.jpg)
+
+5. Close the head and switch Reachy Mini on. In the mobile app, [NFC settings](#nfc-settings) should show **Reader connected**.
+
+## With the mobile app
+
+Open your robot in the [mobile app](../platforms/mobile_app/get_started.md) and go to the **Conversation** tab. With the reader installed, a hat button sits above the orb, and an NFC icon next to the latency shows the reader status.
+
+![Hat button](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/nfc-hat-none.png)
+
+### Change personality
+
+Put a hat on Reachy's head. The robot switches to the hat's personality, even in the middle of a conversation, and the app shows it under the orb (**Accessory: Chef Bot Appétit**). The hat button turns orange.
+
+![A hat on the reader](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/nfc-hat-on.png)
+
+Take the hat off: Reachy goes back to the personality it had before. Put another hat on to switch again.
+
+Tap the hat button to see what the hat on the reader carries:
+
+- **None**: no hat on the reader.
+- **Linked**: the hat carries a personality of this robot.
+- **Blank**: the hat carries nothing yet (the button is dashed).
+- **Unrecognized**: the hat carries something this robot does not know, such as a personality deleted since.
+
+![Hat menu](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/nfc-hat-menu-linked.png)
+
+### Link a hat to a personality
+
+A hat takes the personality running on the robot.
+
+1. Tap **Personality** and pick the one you want for the hat. It can be one of yours: tap **New** to [create one](../platforms/mobile_app/using.md#conversation).
+
+   ![Personalities](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/nfc-personality-picker.png)
+
+2. Put the hat on Reachy's head, then tap the hat button.
+3. Tap **Link personality**. The app writes the personality on the hat and confirms: **Accessory linked to "…"**.
+
+   ![Blank hat](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/nfc-unlinked.png)
+   ![Hat linked](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/nfc-linked.png)
+
+A hat carrying another personality offers **Relink personality** instead: it replaces the hat's personality with the running one.
+
+![Relink a hat](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/nfc-hat-menu-relink.png)
+
+You can also ask Reachy itself: during a conversation, describe the personality you want and ask Reachy to create it for a hat. It creates the personality and writes it on the blank hat on its head, or on the next blank hat you put on.
+
+### Erase a hat
+
+Tap the hat button, then **Unlink personality**. The hat is blank again, ready to be linked to another personality. The personality itself is not deleted.
+
+## NFC settings
+
+Tap the hat button, then **NFC settings** (or the gear icon). The **NFC** section shows:
+
+- the reader status and a switch to turn the reader off. Off, hats are ignored until you turn it back on;
+- the tag on the reader: its model, size, UID and content.
+
+![NFC settings](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/nfc-settings.png)
+
+The reader works with any NFC tag of the NTAG21x family, not only the hats:
+
+- **Modify content** writes text or a link on the tag.
+- **Erase tag** empties it, after a confirmation. A tag holding data that is not text or a link offers **Wipe tag**, which clears its whole memory.
+
+![Erase a tag](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/nfc-erase-confirm.png)
+
+## Make your own
+
+Stick one of the extra NFC tags and two magnets in your own accessory, then [link it](#link-a-hat-to-a-personality) like a hat.
+
+Your apps can react to accessories too: the robot's [REST API](../API/rest-api) reads the tag on the reader (`GET /api/nfc/tag`) and writes or erases it (`POST /api/nfc/write`, `POST /api/nfc/erase`).
+
+## Without the phone
+
+The hats keep working when no phone is connected: the conversation app on the robot reads them itself. Start a conversation by touching Reachy's antennas (enable **Talk when the antennas are touched** in the settings), and put a hat on to switch personality.
