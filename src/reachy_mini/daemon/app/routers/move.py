@@ -146,6 +146,7 @@ async def goto(
             antennas=np.array(goto_req.antennas) if goto_req.antennas else None,
             body_yaw=goto_req.body_yaw,
             duration=goto_req.duration,
+            method=goto_req.interpolation,
         )
     )
 
