@@ -1,1 +1,1 @@
-{"id":"a84c40f5da6c61540f4ff3205401aa0e.d41d8cd98f00b204e9800998ecf8427e","fullName":"tests.unit_tests.test_nfc#test_erase_is_served_by_the_reader_thread","name":"test_erase_is_served_by_the_reader_thread","status":"passed","testResultsByEnv":{"default":"b4e0739536b6720bb33fcbca20ca240d"}}
+{"id":"a84c40f5da6c61540f4ff3205401aa0e.d41d8cd98f00b204e9800998ecf8427e","fullName":"tests.unit_tests.test_nfc#test_erase_is_served_by_the_reader_thread","name":"test_erase_is_served_by_the_reader_thread","status":"passed","testResultsByEnv":{"default":"0b43713ab69ce9ecbbc5d2fefb002f6f"}}
