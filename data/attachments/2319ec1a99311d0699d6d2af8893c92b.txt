@@ -1,0 +1,12 @@
+ERROR    test_restart:gstreamer_utils.py:118 Error: <MagicMock id='139675361972528'> 
+WARNING  test_restart:media_server.py:1580 Restarting the media pipeline in 1s after an error
+ERROR    test_restart:gstreamer_utils.py:118 Error: <MagicMock id='139675362017056'> 
+WARNING  test_restart:media_server.py:1580 Restarting the media pipeline in 1s after an error
+ERROR    test_restart:gstreamer_utils.py:118 Error: <MagicMock id='139675361973248'> 
+WARNING  test_restart:media_server.py:1580 Restarting the media pipeline in 1s after an error
+ERROR    test_restart:gstreamer_utils.py:118 Error: <MagicMock id='139675362002848'> 
+ERROR    test_restart:media_server.py:1568 Media pipeline failed 3 times within 60s, not restarting it again
+ERROR    test_restart:gstreamer_utils.py:118 Error: <MagicMock id='139675363534816'> 
+ERROR    test_restart:media_server.py:1568 Media pipeline failed 3 times within 60s, not restarting it again
+ERROR    test_restart:gstreamer_utils.py:118 Error: <MagicMock id='139675362007216'> 
+WARNING  test_restart:media_server.py:1580 Restarting the media pipeline in 1s after an error

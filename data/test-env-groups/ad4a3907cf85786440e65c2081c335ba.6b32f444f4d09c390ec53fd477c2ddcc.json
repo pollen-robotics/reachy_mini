@@ -1,1 +1,1 @@
-{"id":"ad4a3907cf85786440e65c2081c335ba.6b32f444f4d09c390ec53fd477c2ddcc","fullName":"tests.unit_tests.test_ws_client#test_localhost_is_pinned_to_ipv4","name":"test_localhost_is_pinned_to_ipv4[LOCALHOST]","status":"passed","testResultsByEnv":{"default":"9e2b1ac0ea98c0870cf9fdb684a63adb"}}
+{"id":"ad4a3907cf85786440e65c2081c335ba.6b32f444f4d09c390ec53fd477c2ddcc","fullName":"tests.unit_tests.test_ws_client#test_localhost_is_pinned_to_ipv4","name":"test_localhost_is_pinned_to_ipv4[LOCALHOST]","status":"passed","testResultsByEnv":{"default":"637885e52e7b62c07acbb0b51794c6e5"}}
