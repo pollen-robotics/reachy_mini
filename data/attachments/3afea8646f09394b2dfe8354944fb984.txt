@@ -1,0 +1,2 @@
+INFO     logs_job_6f96f48a-ff87-48bc-b799-cf375614cb6b:test_jsonrpc_relay.py:395 installing conv
+INFO     logs_job_6f96f48a-ff87-48bc-b799-cf375614cb6b:bg_job_register.py:102 Job 'install' completed successfully
