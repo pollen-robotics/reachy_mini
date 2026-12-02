@@ -17,12 +17,16 @@ _MAX_STRIDE = 32
 
 @dataclass(frozen=True)
 class Face:
-    """A face detected in pixel coordinates: bounding box, eye centers, and nose."""
+    """A face detected in pixel coordinates: bounding box, eye centers, and nose.
+
+    ``score`` is YuNet's confidence in [0, 1], the value the detector filtered on.
+    """
 
     bbox: tuple[float, float, float, float]
     right_eye: tuple[float, float]
     left_eye: tuple[float, float]
     nose: tuple[float, float]
+    score: float
 
 
 def _nms(
@@ -125,8 +129,9 @@ class FaceDetector:
                     float(w[k]),
                     float(h[k]),
                 )
+                face_score = float(score[idx[k]])
                 boxes.append(box)
-                scores.append(float(score[idx[k]]))
+                scores.append(face_score)
                 faces.append(
                     Face(
                         bbox=box,
@@ -142,6 +147,7 @@ class FaceDetector:
                             float((col[k] + kps[k, 4]) * stride),
                             float((row[k] + kps[k, 5]) * stride),
                         ),
+                        score=face_score,
                     )
                 )
         return [faces[i] for i in _nms(boxes, scores, self._nms_threshold)]
