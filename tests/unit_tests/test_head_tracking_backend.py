@@ -8,6 +8,7 @@ import pytest
 from scipy.spatial.transform import Rotation as R
 
 from reachy_mini.daemon.backend.mockup_sim.backend import MockupSimBackend
+from reachy_mini.daemon.commands import CommandServer
 from reachy_mini.io.protocol import (
     GetTrackedFaceCmd,
     SetHeadTrackingCmd,
@@ -71,7 +72,7 @@ def test_set_head_tracking_command_toggles_tracking() -> None:
     cmd = command_adapter.validate_python(
         {"type": "set_head_tracking", "enabled": True, "weight": 0.6}
     )
-    backend.process_command(cmd, send_response=responses.append)
+    CommandServer(backend).process_command(cmd, send_response=responses.append)
 
     assert isinstance(cmd, SetHeadTrackingCmd)
     assert backend._tracking_enabled is True
@@ -84,7 +85,7 @@ def test_set_head_tracking_command_toggles_tracking() -> None:
         "enabled": True,
     }
 
-    backend.process_command(
+    CommandServer(backend).process_command(
         SetHeadTrackingCmd(enabled=False), send_response=responses.append
     )
 
@@ -115,7 +116,9 @@ def test_get_tracked_face_command_returns_latest_face() -> None:
     )
 
     responses: list[dict[str, object]] = []
-    backend.process_command(GetTrackedFaceCmd(), send_response=responses.append)
+    CommandServer(backend).process_command(
+        GetTrackedFaceCmd(), send_response=responses.append
+    )
 
     assert responses == [
         {

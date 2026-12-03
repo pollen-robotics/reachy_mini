@@ -1,7 +1,7 @@
-"""Backend idle-reset behaviour: debounce, post-grace skip, and the
+"""Idle-reset behaviour: debounce, post-grace skip, and the
 finally-guard that must not orphan a freshly rescheduled task.
 
-The idle-reset methods live on the abstract ``Backend`` and only touch a
+The idle-reset methods live on ``CommandServer`` and only touch a
 handful of ``self`` attributes, so we exercise them as unbound methods against
 a lightweight fake ``self`` (same approach as ``test_app_stop_sleep``) instead
 of standing up a full backend.
@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from reachy_mini.daemon.backend.abstract import Backend
+from reachy_mini.daemon.commands import CommandServer
 from reachy_mini.daemon.robot_app_lock import RobotAppLock
 from reachy_mini.io.protocol import MotorControlMode
 
@@ -36,8 +36,9 @@ def _fake_backend(
         logger=SimpleNamespace(warning=lambda *a, **k: None),
         _idle_reset_task=None,
     )
+    fake.backend = fake  # plays both the command server and its backend
     # Bind the real predicate so these tests exercise it, not a stub.
-    fake._already_idle = lambda: Backend._already_idle(fake)
+    fake._already_idle = lambda: CommandServer._already_idle(fake)
     return fake
 
 
@@ -45,7 +46,7 @@ def _fake_backend(
 async def test_idle_reset_sleeps_after_debounce() -> None:
     """When the slot stays free past the grace period, the reset runs."""
     fake = _fake_backend()
-    task = asyncio.ensure_future(Backend._async_idle_reset(fake, GRACE_S))
+    task = asyncio.ensure_future(CommandServer._async_idle_reset(fake, GRACE_S))
     fake._idle_reset_task = task
     await task
     fake.reset_to_sleep.assert_awaited_once()
@@ -56,7 +57,7 @@ async def test_idle_reset_sleeps_after_debounce() -> None:
 async def test_cancel_during_debounce_skips_motion() -> None:
     """A reconnect within the grace period cancels the reset before any motion."""
     fake = _fake_backend()
-    task = asyncio.ensure_future(Backend._async_idle_reset(fake, GRACE_S))
+    task = asyncio.ensure_future(CommandServer._async_idle_reset(fake, GRACE_S))
     fake._idle_reset_task = task
     await asyncio.sleep(0)  # let the task reach the debounce sleep
     task.cancel()
@@ -69,7 +70,7 @@ async def test_cancel_during_debounce_skips_motion() -> None:
 async def test_idle_reset_skips_when_limp_at_the_sleep_pose() -> None:
     """Nothing to do: a clean leave sequence already left the robot down."""
     fake = _fake_backend(motor_mode=MotorControlMode.Disabled, at_sleep_pose=True)
-    task = asyncio.ensure_future(Backend._async_idle_reset(fake, GRACE_S))
+    task = asyncio.ensure_future(CommandServer._async_idle_reset(fake, GRACE_S))
     fake._idle_reset_task = task
     await task
     fake.reset_to_sleep.assert_not_awaited()
@@ -83,7 +84,7 @@ async def test_idle_reset_runs_when_limp_away_from_the_sleep_pose() -> None:
     "limp" as "already asleep" and left the robot hanging wherever it died.
     """
     fake = _fake_backend(motor_mode=MotorControlMode.Disabled, at_sleep_pose=False)
-    task = asyncio.ensure_future(Backend._async_idle_reset(fake, GRACE_S))
+    task = asyncio.ensure_future(CommandServer._async_idle_reset(fake, GRACE_S))
     fake._idle_reset_task = task
     await task
     fake.reset_to_sleep.assert_awaited_once()
@@ -93,7 +94,7 @@ async def test_idle_reset_runs_when_limp_away_from_the_sleep_pose() -> None:
 async def test_idle_reset_runs_in_gravity_compensation() -> None:
     """Gravity compensation is awake, however limp it feels to the hand."""
     fake = _fake_backend(motor_mode=MotorControlMode.GravityCompensation)
-    task = asyncio.ensure_future(Backend._async_idle_reset(fake, GRACE_S))
+    task = asyncio.ensure_future(CommandServer._async_idle_reset(fake, GRACE_S))
     fake._idle_reset_task = task
     await task
     fake.reset_to_sleep.assert_awaited_once()
@@ -103,7 +104,7 @@ async def test_idle_reset_runs_in_gravity_compensation() -> None:
 async def test_idle_reset_skips_when_shutting_down() -> None:
     """Re-check after the grace period: skip the reset if shutdown started."""
     fake = _fake_backend(shutting_down=True)
-    task = asyncio.ensure_future(Backend._async_idle_reset(fake, GRACE_S))
+    task = asyncio.ensure_future(CommandServer._async_idle_reset(fake, GRACE_S))
     fake._idle_reset_task = task
     await task
     fake.reset_to_sleep.assert_not_awaited()
@@ -123,13 +124,13 @@ def test_handoff_release_gets_the_long_grace() -> None:
         call_soon_threadsafe=lambda fn, *args: scheduled.append((fn, args))
     )
 
-    Backend.request_idle_reset(fake, expect_handoff=True)
+    CommandServer.request_idle_reset(fake, expect_handoff=True)
     assert scheduled == [
         (fake._maybe_start_idle_reset, (fake.IDLE_RESET_HANDOFF_GRACE_S,))
     ]
 
     scheduled.clear()
-    Backend.request_idle_reset(fake, expect_handoff=False)
+    CommandServer.request_idle_reset(fake, expect_handoff=False)
     assert scheduled == [(fake._maybe_start_idle_reset, (fake.IDLE_RESET_DEBOUNCE_S,))]
 
 
@@ -142,19 +143,21 @@ def _wire_lock_to_backend(fake: SimpleNamespace) -> RobotAppLock:
     """
     fake.ready = SimpleNamespace(is_set=lambda: True)
     fake._log_loop = asyncio.get_running_loop()
-    fake._maybe_start_idle_reset = lambda grace_s: Backend._maybe_start_idle_reset(
+    fake._maybe_start_idle_reset = (
+        lambda grace_s: CommandServer._maybe_start_idle_reset(fake, grace_s)
+    )
+    fake._cancel_idle_reset = lambda: CommandServer._cancel_idle_reset(fake)
+    fake._async_idle_reset = lambda grace_s: CommandServer._async_idle_reset(
         fake, grace_s
     )
-    fake._cancel_idle_reset = lambda: Backend._cancel_idle_reset(fake)
-    fake._async_idle_reset = lambda grace_s: Backend._async_idle_reset(fake, grace_s)
 
     lock = RobotAppLock()
     lock.set_on_became_free_handler(
-        lambda expect_handoff: Backend.request_idle_reset(
+        lambda expect_handoff: CommandServer.request_idle_reset(
             fake, expect_handoff=expect_handoff
         )
     )
-    lock.set_on_remote_acquired_handler(lambda: Backend.cancel_idle_reset(fake))
+    lock.set_on_remote_acquired_handler(lambda: CommandServer.cancel_idle_reset(fake))
     return lock
 
 
@@ -210,7 +213,7 @@ async def test_finally_does_not_clobber_newer_task() -> None:
     ``_cancel_idle_reset`` would miss the newer in-flight reset.
     """
     fake = _fake_backend()
-    task_a = asyncio.ensure_future(Backend._async_idle_reset(fake, GRACE_S))
+    task_a = asyncio.ensure_future(CommandServer._async_idle_reset(fake, GRACE_S))
     fake._idle_reset_task = task_a
     await asyncio.sleep(0)  # let task_a reach the debounce sleep
 

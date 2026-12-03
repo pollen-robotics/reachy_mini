@@ -250,10 +250,10 @@ class AppManager:
             # We now own the app slot. Cancel any idle reset the daemon
             # scheduled when the slot last became free: this local app runs its
             # own wake/motion sequence and must not fight a stale goto_sleep.
-            # Threadsafe; no-op if the backend loop isn't up.
-            backend = getattr(self.daemon, "backend", None)
-            if backend is not None:
-                backend.cancel_idle_reset()
+            # Threadsafe; no-op if the command loop isn't up.
+            commands = getattr(self.daemon, "commands", None)
+            if commands is not None:
+                commands.cancel_idle_reset()
 
         try:
             # Get module name and Python path for subprocess execution.
@@ -500,7 +500,9 @@ class AppManager:
                     # The idle reset was skipped for this requested stop: fall
                     # back to it so the robot isn't left in whatever state the
                     # app (or the failed lift) left behind.
-                    backend.request_idle_reset()
+                    commands = getattr(self.daemon, "commands", None)
+                    if commands is not None:
+                        commands.request_idle_reset()
         finally:
             self.current_app = None
 
