@@ -1,0 +1,1 @@
+ERROR    logs_job_dbe6d0f3-5953-4e28-bea1-191f033edf15:bg_job_register.py:107 Job 'test' failed with error: boom
