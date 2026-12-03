@@ -306,8 +306,8 @@ def test_enable_head_tracking_weight_zero_pauses_without_stopping() -> None:
     assert tracker.stopped is False
 
 
-def test_tracking_aim_pitches_down_by_the_trim() -> None:
-    """A face at the image center aims 15 degrees below the camera axis."""
+def test_tracking_aims_straight_at_a_centered_face() -> None:
+    """A face at the image center keeps the camera axis on it: no pitch trim."""
     backend = _make_backend()
     backend._tracking_enabled = True
     backend.set_tracking_face(
@@ -325,5 +325,5 @@ def test_tracking_aim_pitches_down_by_the_trim() -> None:
 
     assert backend._tracking_target_pose is not None
     _, pitch, yaw = R.from_matrix(backend._tracking_target_pose[:3, :3]).as_euler("xyz")
-    assert abs(pitch - np.radians(15.0)) < 1e-6
+    assert abs(pitch) < 1e-6
     assert abs(yaw) < 1e-6
