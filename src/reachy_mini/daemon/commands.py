@@ -1,9 +1,9 @@
 """Remote command layer of the daemon.
 
-Serves the typed commands every transport (WebRTC data channel, WebSocket,
-Bluetooth) sends to the robot: dispatch, move/audio uploads, log and pose
-subscriptions, broadcasts, and the idle reset after a session ends. Drives the
-robot through a ``Backend`` reference.
+Serves the typed commands the WebRTC data channel and the SDK WebSocket send
+to the robot: dispatch, move/audio uploads, log and pose subscriptions,
+broadcasts, and the idle reset after a session ends. Drives the robot through a
+``Backend`` reference.
 """
 
 import asyncio
