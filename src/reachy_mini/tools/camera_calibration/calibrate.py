@@ -14,13 +14,15 @@ Usage:
 import argparse
 import os
 from glob import glob
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
 import numpy.typing as npt
 import yaml
 from cv2 import aruco
+
+from reachy_mini.media.camera_utils import intrinsics_to_calibration_frame
 
 
 def build_charuco_board() -> Tuple[aruco.Dictionary, aruco.CharucoBoard]:
@@ -256,8 +258,13 @@ def save_calibration(
     image_size: Tuple[int, int],
     rms_error: float,
     successful_images: List[str],
+    capture: Optional[Dict[str, Any]] = None,
 ) -> None:
-    """Save calibration parameters to a YAML file."""
+    """Save calibration parameters to a YAML file.
+
+    ``capture`` is acquire.py's capture.yaml (stream size, sensor crop); when
+    given, K is also saved in the calibration frame the specs use.
+    """
     calibration_data = {
         "calibration_date": str(np.datetime64("now")),
         "image_size": {"width": int(image_size[0]), "height": int(image_size[1])},
@@ -284,6 +291,16 @@ def save_calibration(
     calibration_data["fy"] = float(camera_matrix[1, 1])
     calibration_data["cx"] = float(camera_matrix[0, 2])
     calibration_data["cy"] = float(camera_matrix[1, 2])
+
+    if capture is not None:
+        K_cal = intrinsics_to_calibration_frame(
+            camera_matrix, tuple(capture["crop"]), image_size
+        )
+        calibration_data["calibration_size"] = capture["calibration_size"]
+        calibration_data["crop"] = capture["crop"]
+        calibration_data["camera_matrix_calibration_frame"] = K_cal.tolist()
+        print("K in calibration-frame pixels (CameraSpecs.K):")
+        print(K_cal)
 
     with open(output_file, "w") as f:
         yaml.dump(calibration_data, f, default_flow_style=False, sort_keys=False)
@@ -341,6 +358,12 @@ def main() -> None:
             args.images_dir, min_markers=args.min_markers, visualize=args.visualize
         )
 
+        capture_file = os.path.join(args.images_dir, "capture.yaml")
+        capture = None
+        if os.path.isfile(capture_file):
+            with open(capture_file) as f:
+                capture = yaml.safe_load(f)
+
         # Save results
         save_calibration(
             args.output,
@@ -349,6 +372,7 @@ def main() -> None:
             image_size,
             rms_error,
             successful_images,
+            capture,
         )
 
         print("\nCalibration completed successfully!")
