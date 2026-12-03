@@ -122,7 +122,38 @@ The reader works with any NFC tag of the NTAG21x family, not only the hats:
 
 ## Make your own
 
-Stick one of the extra NFC tags and two magnets in your own accessory, then [link it](#link-a-hat-to-a-personality) like a hat.
+Turn any object into an accessory: give it one of the extra NFC tags and two magnets from the pack, then [link it](#link-a-hat-to-a-personality) like a hat.
+
+### Dimensions
+
+To snap onto the head like the hats, your accessory needs three pockets on its bottom face: one for the tag in the middle, and one for each magnet on both sides.
+
+![Pocket positions and diameters](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/nfc-diy-footprint.png)
+
+| Part | Part size (diameter × thickness) | Suggested pocket (diameter × depth) |
+|---|---|---|
+| NFC tag | 25 mm × 1 mm | about 26 mm × 1.1 mm |
+| Magnet (×2) | 10 mm × 3 mm | about 10.5 mm × 3.5 mm |
+
+What matters is the size of the parts: the pocket sizes leave a little room around them and depend on your printer and its settings. Print a test piece and adjust them until the tag and the magnets fit snugly.
+
+- The centers of the two magnet pockets are **40 mm apart**.
+- The three centers are **on the same line**, with the tag pocket halfway between the magnets.
+- The tag pocket is **centered on the robot's head**: that is where the reader is, and where the module's magnets meet yours.
+
+![Pocket depths](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/nfc-diy-section.png)
+
+The pockets open on the bottom face, so the tag and the magnets sit as close as possible to the module. Less than 2 mm of material separates the tag pocket from each magnet pocket: keep this wall in your model.
+
+### Build it
+
+1. **Model your accessory** with the three pockets above, and print it.
+2. **Check the magnets' polarity.** Put a magnet on each magnet of the module, at the top of Reachy's head, and mark the face that points up. Your accessory's magnets must attract the module's, or it will be pushed off the head.
+3. **Press the magnets in**, marked face first, into the bottom of their pockets. Add a drop of glue if they are loose.
+4. **Put the tag in** its pocket.
+5. **Try it on**: the accessory should snap in place, centered on the head. Then [link it](#link-a-hat-to-a-personality) to a personality.
+
+### From your apps
 
 Your apps can react to accessories too: the robot's [REST API](../API/rest-api) reads the tag on the reader (`GET /api/nfc/tag`) and writes or erases it (`POST /api/nfc/write`, `POST /api/nfc/erase`).
 
