@@ -28,7 +28,13 @@ Compatible with Reachy Mini (Wireless) and Reachy Mini Lite. It needs the robot 
 
 ## Installation
 
-<!-- TODO: add the installation video here. -->
+<iframe
+  width="560"
+  height="315"
+  src="https://www.youtube.com/embed/FFsOMDu1tXg"
+  frameborder="0"
+  allowfullscreen
+/>
 
 About 10 minutes. Some steps differ between Reachy Mini (Wireless) and Reachy Mini Lite. The assembly guide that comes in the box shows every step: [download it as a PDF](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/nfc-kit-assembly-guide.pdf) to print it.
 
