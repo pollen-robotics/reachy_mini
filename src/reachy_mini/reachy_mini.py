@@ -307,6 +307,9 @@ class ReachyMini:
 
         Note:
             - Data is cached from the last update at 50Hz
+            - The first access subscribes to the 50 Hz IMU stream (can block up to
+              0.5 s) and it stays on until disconnect. For an occasional reading,
+              GET /api/state/imu on the daemon instead.
             - Quaternion is in [w, x, y, z] format
 
         Example:
