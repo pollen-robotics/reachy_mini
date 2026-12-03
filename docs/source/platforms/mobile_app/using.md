@@ -48,6 +48,10 @@ Tap **Browse robot apps** (or the **On Reachy** tab of the store), then **Get** 
 
    ![Running robot app](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/mobile_app/robot-app-running.png)
 
+   If the app has its own web interface, the details also show **Open app interface**. It opens that page over the mobile app; tap **Done** (iPhone) or **×** (Android) to come back. It only works when your phone is on the same Wi-Fi network as Reachy.
+
+   ![Open a robot app's interface](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/mobile_app/robot-app-interface.png)
+
 3. Once stopped, the details offer **Update** to get the latest version and **Uninstall** to remove the app from the robot.
 
    ![Uninstall a robot app](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/mobile_app/robot-app-uninstall.png)
