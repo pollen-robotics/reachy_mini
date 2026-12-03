@@ -1395,10 +1395,6 @@ class Backend:
             "passive_7_z": self.head_kinematics.get_joint("passive_7_z"),  # type: ignore [union-attr]
         }
 
-    # ------------------------------------------------------------------
-    # Direction of Arrival (cached, off the hot state path)
-    # ------------------------------------------------------------------
-
     # ~10 Hz: fast enough to track a speaker turning, slow enough to keep the
     # blocking ReSpeaker USB reads off the ~30 Hz pose-push loop.
     DOA_POLL_INTERVAL_S = 0.1
@@ -1482,10 +1478,6 @@ class Backend:
             return None
         angle, speech_detected = reading
         return DoaSnapshot(angle=angle, speech_detected=speech_detected)
-
-    # ------------------------------------------------------------------
-    # State snapshot (shared by get_state replies and the pose push)
-    # ------------------------------------------------------------------
 
     def build_state_snapshot(self) -> StateSnapshot:
         """Build the present-state snapshot sent to clients.

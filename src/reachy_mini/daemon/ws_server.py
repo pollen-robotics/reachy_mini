@@ -82,10 +82,6 @@ class WSServer(AbstractServer):
         """Return the event that is set when a new client is registered."""
         return self._client_connected_event
 
-    # ------------------------------------------------------------------
-    # Broadcasting
-    # ------------------------------------------------------------------
-
     def _broadcast(self, msg: str) -> None:
         """Thread-safe broadcast to all connected client queues."""
         # No clients: skip the per-tick call_soon_threadsafe wakeup.
@@ -111,10 +107,6 @@ class WSServer(AbstractServer):
         Called from the daemon's 1 Hz status thread.
         """
         self._broadcast(json_str)
-
-    # ------------------------------------------------------------------
-    # WebSocket client handler (called from the FastAPI router)
-    # ------------------------------------------------------------------
 
     async def handle_client(self, websocket: WebSocket) -> None:
         """Handle a single SDK WebSocket client connection."""
@@ -167,10 +159,6 @@ class WSServer(AbstractServer):
                 await self._handle_task_request(msg)
             else:
                 self._handle_command(msg)
-
-    # ------------------------------------------------------------------
-    # Command handling (delegates to CommandServer.process_command)
-    # ------------------------------------------------------------------
 
     def _handle_command(self, cmd: AnyCommand) -> None:
         """Dispatch a validated command through CommandServer.process_command."""

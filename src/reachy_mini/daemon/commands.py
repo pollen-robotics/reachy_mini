@@ -101,108 +101,49 @@ class CommandServer:
         self.backend = backend
         self.logger = backend.logger
 
-        # upload_id of the standalone audio currently playing via
-        # ``play_uploaded_audio``. None when no standalone audio is
-        # playing. ``CancelAudioCmd`` only stops if its upload_id
-        # matches — keeps cancel_audio from killing the audio
-        # attached to a play_uploaded_move that's also running.
+        # Standalone audio playing now; cancel_audio only stops a matching id.
         self._active_audio_upload_id: Optional[str] = None
-        # In-progress uploads keyed by client-supplied upload_id.
-        # ``_chunks`` is a list of received fragments (string parts of
-        # the JSON-serialized move) appended in chunk_index order;
-        # any out-of-order delivery discards the slot.  ``_meta``
-        # holds the declared total_chunks + description so we can
-        # validate completeness.
+        # Move upload slots keyed by client upload_id; chunks arrive in order.
         self._upload_chunks: Dict[str, list[str]] = {}
         self._upload_meta: Dict[str, dict[str, Any]] = {}
         self._upload_ts: Dict[str, float] = {}
-        # Parsed RecordedMove instances, keyed by upload_id.  Filled
-        # by upload_move_finish, consumed by play_uploaded_move, and
-        # evicted whenever the slot is no longer needed (play
-        # finished/cancelled, or TTL expiry).
+        # Parsed RecordedMoves, consumed by play_uploaded_move or TTL eviction.
         self._uploaded_moves: Dict[str, Any] = {}
-        # Audio upload slots, parallel to the move ones.  The audio
-        # bytes are base64-encoded WAV fragments; on finish we decode
-        # and write to ``<tempdir>/reachy-mini-uploads/audio/{upload_id}.wav``
-        # so GStreamer playbin can consume them by path.
-        # ``_uploaded_audios`` maps upload_id -> on-disk path; cleared
-        # after play.
+        # Audio upload slots, written to disk on finish for playbin to read.
         self._audio_chunks: Dict[str, list[str]] = {}
         self._audio_meta: Dict[str, dict[str, Any]] = {}
         self._audio_ts: Dict[str, float] = {}
         self._uploaded_audios: Dict[str, str] = {}
-        # Soft caps to keep memory bounded.  At 100 Hz a 10-minute
-        # move is ~60 000 frames; one slot at a time is the expected
-        # use; the limits exist to fail fast on misuse.
+        # Soft caps: one slot is normal use, the limits fail fast on misuse.
         self._upload_ttl_s: float = 300.0  # evict half-finished slots
         self._upload_max_active_slots: int = 4
-        # Where uploaded audio files are written before GStreamer
-        # plays them. Created lazily on first upload. Uses the
-        # platform-native tempdir (``/tmp`` on Linux/macOS,
-        # ``%TEMP%`` on Windows) so the daemon works whether it's
-        # bundled inside the desktop app or running on the CM4.
+        # Platform tempdir so it works on the CM4 and inside the desktop app.
         self._audio_temp_dir: str = os.path.join(
             tempfile.gettempdir(), "reachy-mini-uploads", "audio"
         )
-        # WebRTC support
         self._send_message_to_webrtc: Optional[Callable[[Optional[str], str], None]] = (
             None
         )
-        # JSON-RPC control surface. When set, DataChannel frames carrying a
-        # ``"jsonrpc": "2.0"`` field are handed to this handler (the daemon's
-        # app relay) instead of the legacy ``{"type": ...}`` command path.
-        # Signature: ``handler(raw_message, reply)`` where ``reply`` sends a
-        # response dict back to the originating peer. Wired by ``Daemon.start``.
+        # DataChannel frames with "jsonrpc": "2.0" go here (the app relay).
         self._jsonrpc_handler: Optional[
             Callable[[str, Callable[[dict[str, Any]], None]], None]
         ] = None
-        # WS broadcast callback. Set by WSServer.start() so the
-        # backend can fan unsolicited events out to every WS client
-        # using the same drop-oldest queues the state publishers use.
-        # The WebRTC broadcast path goes through
-        # ``_send_message_to_webrtc(None, ...)`` instead.
+        # Set by WSServer.start(); WebRTC broadcasts use _send_message_to_webrtc.
         self._ws_broadcast_callback: Optional[Callable[[str], None]] = None
-        # Per-peer journalctl streaming tasks. Populated when a peer
-        # sends `subscribe_logs`, cancelled on `unsubscribe_logs` or
-        # peer disconnect (the latter is wired in setup_media_server).
+        # Per-peer journalctl tasks, cancelled on unsubscribe or disconnect.
         self._log_tasks: dict[str, "asyncio.Task[None]"] = {}
-        # Asyncio loop on which the log-streaming tasks run. Captured
-        # in setup_media_server alongside the WebRTC handler loop, so
-        # cross-thread cleanup (peer disconnect fires from gstreamer's
-        # GLib thread) can schedule cancellation correctly.
+        # Loop for data-channel work, so GLib-thread callbacks can hop onto it.
         self._log_loop: Optional["asyncio.AbstractEventLoop"] = None
-        # Synchronous callback that triggers a full daemon restart
-        # (motor controller, kinematics, media server, ...). Wired in
-        # by `Daemon` after `setup_media_server` so that the typed
-        # `restart_daemon` DataChannel command can recover from a
-        # broken backend (e.g. dead motor controller) without forcing
-        # an out-of-band `systemctl restart` or REST round-trip.
-        # Returns immediately - the actual restart runs on a fresh
-        # thread so the data channel can flush its ack first.
+        # Restarts the whole daemon from a data-channel command. Returns at once
+        # so the ack is flushed before the transport goes down.
         self._restart_daemon_callback: Optional[Callable[[], None]] = None
-        # Synchronous callback that triggers a PyPI update of the daemon
-        # followed by a restart. Wired in by `Daemon`, same fire-and-ack
-        # contract as `_restart_daemon_callback`: the update ends with a
-        # `systemctl restart` that tears the transport down, so the
-        # callback must return promptly (it spawns its own thread). It runs
-        # cheap pre-checks (wireless robot, update available, not already
-        # running) synchronously and returns a refusal reason string when it
-        # declines, or ``None`` once the update job has been accepted.
+        # Starts a PyPI update + restart. Returns a refusal reason, or None once
+        # the job is accepted. Must return at once, like the restart callback.
         self._start_update_callback: Optional[Callable[[bool], Optional[str]]] = None
-        # In-flight "return to a clean idle state" task, scheduled by
-        # request_idle_reset() when the managed app slot becomes free. Kept so a
-        # fast reconnect (or a local app grabbing the robot) can cancel it
-        # instead of letting a stale goto_sleep fight the new session.
+        # Pending idle reset, kept so a new session can cancel it.
         self._idle_reset_task: Optional["asyncio.Task[None]"] = None
-        # Synchronous callback fired after a `set_robot_name` command persists
-        # a new name. Wired in by the app lifespan to apply the rename live
-        # (daemon status + central relay + mDNS) so it takes effect without a
-        # restart. Receives the stored (trimmed) name and must return promptly.
+        # Applies a rename live (status, central relay, mDNS). Must be fast.
         self._set_robot_name_callback: Optional[Callable[[str], None]] = None
-
-    # ------------------------------------------------------------------
-    # Transport-agnostic command processing
-    # ------------------------------------------------------------------
 
     def process_command(
         self,
@@ -401,7 +342,7 @@ class CommandServer:
 
             from reachy_mini.daemon.telemetry import telemetry
 
-            # client_hello: the JS SDK may send it (no Hub lookup when opted out).
+            # The JS SDK sends client_hello only when this is True.
             send_response(
                 {"version": version("reachy_mini"), "client_hello": telemetry.active}
             )
@@ -412,25 +353,17 @@ class CommandServer:
             send_response({"hardware_id": get_hardware_id()})
 
         elif isinstance(cmd, GetImuCmd):
-            # `imu` is None on IMU-less hardware (Lite, simulation) so
-            # clients can tell "no IMU" from "no reply" (old daemon).
+            # None on IMU-less hardware, so clients can tell "no IMU" from "no reply".
             imu = self.backend.get_imu_data()
             payload = imu.model_dump(exclude={"type"}) if imu is not None else None
             send_response({"command": "get_imu", "imu": payload})
 
         elif isinstance(cmd, (GetRobotNameCmd, SetRobotNameCmd)):
-            # Robot display name is a persistent, robot-wide string stored on
-            # disk. A rename is applied live below (status + central relay +
-            # mDNS) via the set-robot-name callback, so no daemon restart is
-            # needed; the persisted value also overrides the --robot-name
-            # default on the next start.
             from reachy_mini.utils.robot_name import get_robot_name, set_robot_name
 
             if isinstance(cmd, SetRobotNameCmd):
                 stored = set_robot_name(cmd.name)
-                # Apply the rename live (status + central relay + mDNS) so it
-                # takes effect without a daemon restart. Fail-safe: a wiring
-                # error here must not break the persisted rename or the ack.
+                # A failed live apply must not break the persisted rename or the ack.
                 if stored is not None and self._set_robot_name_callback is not None:
                     try:
                         self._set_robot_name_callback(stored)
@@ -452,12 +385,7 @@ class CommandServer:
                 )
 
         elif isinstance(cmd, DeleteHfTokenCmd):
-            # Sign the robot out of Hugging Face: clears the daemon's stored
-            # token and notifies the central relay (drops it to
-            # WAITING_FOR_TOKEN), so the robot de-registers and disappears
-            # from its owner's list until it is set up again. Fail-safe:
-            # delete_hf_token() never raises (returns False on failure), so
-            # a storage error can't break the command loop.
+            # Signs out of HF: central drops the robot until it is set up again.
             from reachy_mini.apps.sources.hf_auth import delete_hf_token
 
             ok = delete_hf_token()
@@ -469,11 +397,7 @@ class CommandServer:
             )
 
         elif isinstance(cmd, (GetFirstWakeUpCmd, SetFirstWakeUpCmd)):
-            # First wake-up wizard completion is a persistent, robot-wide
-            # flag stored in the daemon config file (next to startup_app &
-            # co) so the post-connection setup wizard only ever shows once,
-            # whichever client connects. Read/write helpers are fail-safe
-            # (never raise) so a storage error can't break the command loop.
+            # Robot-wide flag, so the setup wizard shows once for every client.
             from reachy_mini.daemon.startup_app_config import (
                 get_first_wake_up_completed,
                 set_first_wake_up_completed,
@@ -507,7 +431,7 @@ class CommandServer:
         elif isinstance(cmd, ClientHelloCmd):
             from reachy_mini.daemon.telemetry import telemetry
 
-            # Fire-and-forget; only multiplexed transports (WebRTC) have peers.
+            # Only multiplexed transports (WebRTC) have peers.
             if peer_id is not None:
                 telemetry.note_hello(peer_id, cmd.client, cmd.app)
 
@@ -520,10 +444,7 @@ class CommandServer:
                 GetMicrophoneVolumeCmd,
             ),
         ):
-            # Volume is a global robot setting, not per-session: a remote
-            # change persists for the next connection. This matches the
-            # semantics of the local REST /api/volume endpoints, which
-            # share the same VolumeControl singleton.
+            # Robot-wide setting, shared with the REST /api/volume routes.
             from reachy_mini.daemon.app.routers.volume_control import (
                 get_volume_control,
             )
@@ -531,8 +452,7 @@ class CommandServer:
             try:
                 vc = get_volume_control()
             except Exception as e:
-                # Unsupported platform or audio stack down — don't crash
-                # the command loop, just report failure to the caller.
+                # No volume control here: report it, don't crash the command loop.
                 self.logger.warning("Volume command failed (no control): %s", e)
                 send_response(
                     {"error": f"Volume control unavailable: {e}", "command": cmd.type}
@@ -571,11 +491,8 @@ class CommandServer:
         elif isinstance(cmd, (ApplyAudioConfigCmd, ReadAudioParameterCmd)):
             from reachy_mini.media.audio_control_utils import init_respeaker_usb
 
-            # This is a multi-transfer ReSpeaker conversation, so it holds
-            # `_doa_usb_lock` end to end: it must never interleave with the
-            # DoA poller (see _doa_poll_loop). Reuse the long-lived DoA
-            # handle when the probe found a device; fall back to a transient
-            # handle otherwise (no DoA handle also means no poller).
+            # Multi-transfer ReSpeaker conversation: hold _doa_usb_lock throughout
+            # so it never interleaves with the DoA poller.
             with self.backend._doa_usb_lock:
                 transient = None
                 if self.backend.doa is not None and self.backend.doa.available:
@@ -666,10 +583,7 @@ class CommandServer:
             send_response({"status": "ok", "command": "unsubscribe_pose"})
 
         elif isinstance(cmd, RestartDaemonCmd):
-            # Ack BEFORE triggering the restart: the WebRTC transport
-            # is torn down by `daemon.stop()` so any later send on
-            # this peer's channel would silently drop. The callback
-            # spawns its own thread and returns immediately.
+            # Ack first: the restart tears this peer's channel down.
             if self._restart_daemon_callback is None:
                 send_response(
                     {
@@ -685,14 +599,8 @@ class CommandServer:
                 self.logger.error(f"restart_daemon callback failed: {e}")
 
         elif isinstance(cmd, StartUpdateCmd):
-            # Same fire-and-ack contract as `restart_daemon`: a successful
-            # update ends with a `systemctl restart` that tears this
-            # transport down. The callback runs cheap pre-checks (wireless
-            # robot, an update is available, none already running)
-            # synchronously and returns a refusal reason if it declined; we
-            # only ack ok once the update job has actually been accepted, so
-            # the consumer can surface a real error instead of waiting for a
-            # reconnect that never comes.
+            # Ack only once the update is accepted: it ends with a restart that tears
+            # the transport down, so a refusal must be reported now.
             if self._start_update_callback is None:
                 send_response(
                     {
@@ -737,10 +645,6 @@ class CommandServer:
         elif isinstance(cmd, CancelAudioCmd):
             self._handle_cancel_audio(cmd)
 
-    # ------------------------------------------------------------------
-    # Inline-move upload + daemon-side playback
-    # ------------------------------------------------------------------
-
     def _evict_stale_uploads(self) -> None:
         """Drop in-progress upload slots older than ``_upload_ttl_s``.
 
@@ -758,11 +662,8 @@ class CommandServer:
             self._upload_ts.pop(uid, None)
             self.logger.warning(f"upload_move: evicted stale slot {uid} (TTL exceeded)")
 
-    # All upload_* handlers are fire-and-forget. The client pipelines
-    # chunks at line rate (relying on SCTP's ordered, reliable delivery)
-    # and the daemon silently drops failed slots. The eventual
-    # play_uploaded_move broadcast will surface a "no such upload"
-    # error if anything went wrong during upload.
+    # Upload handlers never reply: a failed slot shows up later as
+    # "no such upload" on play_uploaded_move.
 
     def _handle_upload_start(self, cmd: UploadMoveStartCmd) -> None:
         self._evict_stale_uploads()
@@ -771,9 +672,7 @@ class CommandServer:
                 f"upload_move_start: refusing {cmd.upload_id}, too many active slots"
             )
             return
-        # Sending start twice for the same id resets the slot, which
-        # lets a client retry after a transient send failure without
-        # needing to allocate a new id.
+        # A second start resets the slot, so clients can retry with the same id.
         self._upload_chunks[cmd.upload_id] = []
         self._upload_meta[cmd.upload_id] = {
             "total_chunks": cmd.total_chunks,
@@ -793,8 +692,7 @@ class CommandServer:
             return
         expected_index = len(slot)
         if cmd.chunk_index != expected_index:
-            # Out-of-order on an ordered SCTP transport means a client
-            # bug. Drop the slot so the next start can recover cleanly.
+            # Out of order on an ordered transport is a client bug: drop the slot.
             self.logger.warning(
                 f"upload_move_chunk: out-of-order on {cmd.upload_id} "
                 f"(expected {expected_index}, got {cmd.chunk_index}); dropping slot"
@@ -832,8 +730,7 @@ class CommandServer:
             self.logger.warning(
                 f"upload_audio: evicted stale slot {uid} (TTL exceeded)"
             )
-        # Also remove any orphaned finished audios past TTL: a client
-        # may upload audio + never call play_uploaded_move.
+        # Also evict finished audios nobody played.
         stale_files = []
         for uid, path in list(self._uploaded_audios.items()):
             try:
@@ -852,21 +749,10 @@ class CommandServer:
                 f"upload_audio: evicted orphaned audio {uid} (TTL exceeded)"
             )
 
-    # upload_id ends up in os.path.join(self._audio_temp_dir,
-    # f"{upload_id}.{ext}") at audio-finish time. Only ids matching this
-    # pattern may open a slot, so traversal (``..``, ``/``, absolute
-    # paths) and absolute-join escapes are rejected at the single
-    # point where slots are created. The JS SDK generates
-    # 'u' + base36 + base36, well within this charset.
+    # upload_id becomes a file name: reject anything that could traverse.
     _SAFE_UPLOAD_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
-    # Per-slot cap on the assembled wire (base64) payload, matching the
-    # HTTP sound-upload route's MAX_SOUND_UPLOAD_BYTES budget
-    # (daemon/app/routers/media.py): base64 inflates decoded bytes by
-    # 4/3, so 25 MiB decoded ≈ 33.6 MiB on the wire. A slot pushing
-    # past this is either hostile or a runaway client; drop it so the
-    # WS channel can't write more to disk per upload than the REST
-    # one does.
+    # Same 25 MiB budget as the REST sound upload, in base64 wire bytes.
     _MAX_AUDIO_UPLOAD_WIRE_BYTES = (25 * 1024 * 1024) * 4 // 3
 
     def _handle_audio_start(self, cmd: UploadAudioStartCmd) -> None:
@@ -881,8 +767,6 @@ class CommandServer:
                 f"upload_audio_start: refusing {cmd.upload_id}, too many active slots"
             )
             return
-        # Restart-friendly: if the client retries with the same id we
-        # just reset the slot.
         self._audio_chunks[cmd.upload_id] = []
         self._audio_meta[cmd.upload_id] = {
             "total_chunks": cmd.total_chunks,
@@ -951,7 +835,7 @@ class CommandServer:
 
             raw = base64.b64decode(payload, validate=False)
             os.makedirs(self._audio_temp_dir, exist_ok=True)
-            # encoding "<container>-base64" → file extension; wav for legacy clients.
+            # "<container>-base64" gives the file extension; wav for old clients.
             ext = str(meta.get("encoding", "wav-base64")).split("-")[0] or "wav"
             path = os.path.join(self._audio_temp_dir, f"{cmd.upload_id}.{ext}")
             with open(path, "wb") as f:
@@ -961,7 +845,6 @@ class CommandServer:
                 f"upload_audio_finish: write failed for slot {cmd.upload_id}: {e}"
             )
             return
-        # If a previous audio was uploaded for this id, replace it.
         old = self._uploaded_audios.get(cmd.upload_id)
         if old and old != path:
             try:
@@ -1000,7 +883,7 @@ class CommandServer:
                 )
             )
             return
-        # Broadcast BEFORE play_sound, matching play_uploaded_move.
+        # Broadcast before play_sound, like play_uploaded_move.
         self.broadcast_to_all_clients(
             json.dumps(
                 {
@@ -1010,11 +893,8 @@ class CommandServer:
                 }
             )
         )
-        # Claim the active-audio slot before kicking off playback so a
-        # cancel_audio arriving immediately after the start broadcast
-        # finds the right id. Best-effort: GStreamer doesn't notify on
-        # natural end, so this id may linger until either the next
-        # play_uploaded_audio overwrites it or a cancel arrives.
+        # Claim the slot before playing so an immediate cancel finds it. GStreamer
+        # doesn't report the end, so the id may linger until replaced.
         self._active_audio_upload_id = upload_id
         try:
             self.backend.play_sound(audio_path)
@@ -1022,8 +902,6 @@ class CommandServer:
             self.logger.warning(f"play_uploaded_audio: play_sound failed: {e}")
             if self._active_audio_upload_id == upload_id:
                 self._active_audio_upload_id = None
-            # Broadcast a follow-up error so the client knows the
-            # started event isn't actionable.
             self.broadcast_to_all_clients(
                 json.dumps(
                     {
@@ -1087,9 +965,7 @@ class CommandServer:
             )
             return
         self.backend._stop_move_requested = True
-        # Also flip the per-run token (RLock is reentrant on the event-loop
-        # thread, same as _handle_cancel_move) so an in-flight
-        # play_uploaded_move bookkeeps this as a cancellation.
+        # Also flip the per-run token so the play reports a cancellation.
         with self.backend._play_move_lock:
             token = self.backend._active_move_token
             if token is not None:
@@ -1111,23 +987,15 @@ class CommandServer:
             return
         payload = "".join(slot)
         encoding = meta.get("encoding", "json")
-        # Cap on the assembled-then-decoded JSON size. Anything past
-        # this means either a malicious gzip bomb (typical recorded
-        # moves are < 10 MB JSON, < 5 MB gzipped) or a runaway
-        # client; stop before allocating hundreds of MB on the CM4.
+        # Guards against gzip bombs; real moves are < 10 MB of JSON.
         max_decoded_bytes = 64 * 1024 * 1024
         try:
             if encoding == "gzip+base64":
-                # Decompressing the assembled base64+gzip payload back
-                # to UTF-8 JSON. Compute is small even for multi-MB
-                # moves (gzip is fast on the CM4).
                 import base64
                 import gzip
 
                 raw = base64.b64decode(payload, validate=False)
-                # gzip.decompress reads the whole stream into RAM; use
-                # GzipFile.read(max_decoded_bytes + 1) so a bomb can't
-                # exhaust memory before we notice it's oversize.
+                # Bounded read, so a bomb can't exhaust memory first.
                 import io
 
                 with gzip.GzipFile(fileobj=io.BytesIO(raw), mode="rb") as gz:
@@ -1153,8 +1021,7 @@ class CommandServer:
                 )
                 return
             move_dict = json.loads(payload_text)
-            # Reuse the RecordedMove parser; same JSON shape as the
-            # HF dance/emotion datasets, no on-disk sound path.
+            # Same JSON shape as the HF move datasets.
             from reachy_mini.motion.recorded_move import RecordedMove
 
             parsed = RecordedMove(move_dict, sound_path=None)
@@ -1164,10 +1031,6 @@ class CommandServer:
             )
             return
         self._uploaded_moves[cmd.upload_id] = parsed
-
-    # ------------------------------------------------------------------
-    # journalctl log streaming over the typed transport (subscribe_logs)
-    # ------------------------------------------------------------------
 
     def _start_log_subscription(
         self,
@@ -1181,9 +1044,7 @@ class CommandServer:
                 ).model_dump()
             )
             return
-        # Cancel any pre-existing task for this peer; subscribing twice
-        # is a no-op error rather than an exception so the consumer can
-        # blindly call `subscribeLogs` on every reconnect.
+        # Resubscribing replaces the task, so clients can subscribe on every reconnect.
         self._cancel_log_subscription(peer_id)
         task = asyncio.create_task(self._async_subscribe_logs(peer_id, send_response))
         self._log_tasks[peer_id] = task
@@ -1219,8 +1080,7 @@ class CommandServer:
         if loop is None:
             telemetry.peer_closed(peer_id)
             return
-        # Same queue as data-channel messages: a hello still waiting there
-        # is handled first, instead of opening a session nothing closes.
+        # Same queue as data-channel messages, so a pending hello runs first.
         loop.call_soon_threadsafe(telemetry.peer_closed, peer_id)
         if peer_id not in self._log_tasks:
             return
@@ -1263,16 +1123,12 @@ class CommandServer:
             while True:
                 raw = await process.stdout.readline()
                 if not raw:
-                    # journalctl -f shouldn't EOF except on shutdown;
-                    # surface it so the consumer can decide to retry.
+                    # journalctl -f only ends on shutdown: tell the consumer.
                     send_response(
                         LogStreamErrorMsg(error="journalctl stream ended").model_dump()
                     )
                     return
                 line = raw.decode("utf-8", errors="replace").rstrip("\n")
-                # short-iso prefixes each line with an ISO-8601 timestamp
-                # followed by a single space: split once so consumers
-                # can render them separately without re-parsing.
                 ts, sep, rest = line.partition(" ")
                 if not sep:
                     ts, rest = "", line
@@ -1356,9 +1212,7 @@ class CommandServer:
 
         dataset = cmd.dataset_name or DEFAULT_EMOTIONS_DATASET
         try:
-            # On a cold cache RecordedMoves() triggers a blocking
-            # snapshot_download: run it in a worker thread so it cannot stall
-            # the daemon's event loop (and its pose stream) mid-session.
+            # A cold cache downloads the dataset: keep it off the event loop.
             move = await asyncio.to_thread(
                 lambda: RecordedMoves(dataset, token=dataset_token(dataset)).get(
                     cmd.move_name
@@ -1391,7 +1245,6 @@ class CommandServer:
         from reachy_mini.daemon.telemetry import telemetry
 
         telemetry.note_move(dataset, cmd.move_name)
-        # Dispatched: ack now (fire-and-forget), then run the move.
         send_response(
             {
                 "command": "play_recorded_move",
@@ -1426,7 +1279,7 @@ class CommandServer:
 
         status = "ok"
         try:
-            # File writes and the toggle lock: keep them off the loop.
+            # File writes and the toggle lock stay off the loop.
             await asyncio.to_thread(telemetry.set_enabled, cmd.enabled)
         except OSError as e:
             self.logger.warning(f"set_telemetry failed: {e}")
@@ -1495,8 +1348,7 @@ class CommandServer:
         """
         upload_id = cmd.upload_id
         if self.backend.is_move_running and upload_id in self._uploaded_moves:
-            # Keep the upload (and its audio) so the client can retry the
-            # same upload_id once the running move ends.
+            # Keep the upload so the client can retry after the running move.
             self.broadcast_to_all_clients(
                 json.dumps(
                     {
@@ -1510,8 +1362,7 @@ class CommandServer:
         move = self._uploaded_moves.pop(upload_id, None)
         audio_path = self._uploaded_audios.pop(upload_id, None)
         if move is None:
-            # Don't leave the audio orphaned on disk if the move side
-            # failed.
+            # Don't orphan the audio file.
             if audio_path:
                 try:
                     os.remove(audio_path)
@@ -1528,16 +1379,10 @@ class CommandServer:
             )
             return
 
-        # Attach the uploaded audio to the move so Backend.play_move
-        # picks it up via the existing sound_path path.  RecordedMove
-        # stores the path on a private attribute; we mutate it
-        # directly because the slot is single-use and about to be
-        # discarded.
+        # Attach the audio to the single-use move so play_move plays it.
         if audio_path:
             move._sound_path = audio_path
 
-        # Broadcast start with the declared duration so any client
-        # waiting on the started event knows the loop is live.
         self.broadcast_to_all_clients(
             json.dumps(
                 {
@@ -1555,9 +1400,7 @@ class CommandServer:
             "upload_id": upload_id,
             "has_audio": audio_path is not None,
         }
-        # Install the per-run cancel token under the lock so a
-        # cancel_move arriving in this exact window can't see a stale
-        # (or absent) token. The token is removed in finally.
+        # Install the token under the lock so a racing cancel_move sees it.
         token = _PlaybackCancelToken(upload_id)
         with self.backend._play_move_lock:
             self.backend._active_move_token = token
@@ -1569,14 +1412,12 @@ class CommandServer:
                 audio_lead_s=cmd.audio_lead_ms / 1000.0,
                 cancel_token=token,
             )
-            # play_move exits its loop in two cases: natural end or
-            # cancel. The token preserves which one happened.
+            # The token tells a natural end from a cancel.
             if token.cancelled:
                 result["cancelled"] = True
             else:
                 result["finished"] = True
         except MoveBusyError as e:
-            # Another thread's move started after the check above.
             self.logger.warning(f"play_uploaded_move: {e}")
             result["error"] = str(e)
         except Exception as e:
@@ -1586,9 +1427,7 @@ class CommandServer:
             with self.backend._play_move_lock:
                 if self.backend._active_move_token is token:
                     self.backend._active_move_token = None
-            # Always stop any sound that is still running and remove
-            # the temp audio file.  Without stop_sound a cancelled
-            # play would leave music playing until the WAV ends.
+            # Stop the sound, or a cancelled play keeps the music going.
             if audio_path:
                 try:
                     self.backend.stop_sound()
@@ -1602,13 +1441,6 @@ class CommandServer:
             self.broadcast_to_all_clients(json.dumps(result))
         except Exception as e:
             self.logger.warning(f"broadcast of play_uploaded_move end failed: {e}")
-
-    # ------------------------------------------------------------------
-    # Unsolicited broadcast (fan out to every connected client across
-    # all transports). Used by the async play_uploaded_move handler to
-    # report start / end events without going through the per-call
-    # send_response (which is fire-and-forget on WS).
-    # ------------------------------------------------------------------
 
     def set_ws_broadcast_callback(self, cb: Callable[[str], None]) -> None:
         """Register the WS broadcast hook. Called by WSServer.start()."""
@@ -1631,10 +1463,6 @@ class CommandServer:
                 self._ws_broadcast_callback(payload)
             except Exception as e:
                 self.logger.warning(f"broadcast: WS broadcast failed: {e}")
-
-    # ------------------------------------------------------------------
-    # WebRTC data channel interface (delegates to process_command)
-    # ------------------------------------------------------------------
 
     def set_restart_daemon_callback(self, callback: Callable[[], None]) -> None:
         """Wire the synchronous trigger used by the ``restart_daemon`` cmd.
@@ -1688,28 +1516,17 @@ class CommandServer:
 
         _loop = asyncio.new_event_loop()
         threading.Thread(target=_loop.run_forever, daemon=True).start()
-        # Capture the loop so peer-disconnect cleanup (which fires on
-        # gstreamer's GLib thread) can schedule task cancellation
-        # threadsafely. Same loop used by `_handle_webrtc_message`.
+        # GLib-thread callbacks hop onto this loop.
         self._log_loop = _loop
 
         def _threadsafe_handler(peer_id: str, message: str) -> None:
             _loop.call_soon_threadsafe(self._handle_webrtc_message, peer_id, message)
 
         media_server.set_message_handler(_threadsafe_handler)
-        # Ask the media server to notify us when a peer goes away so we
-        # can cancel any pending journalctl subprocess for it. No-op
-        # if the running media server doesn't support the hook (older
-        # builds): log subscription cleanup just falls back to manual
-        # `unsubscribe_logs` from the consumer side.
         if hasattr(media_server, "set_peer_disconnect_handler"):
             media_server.set_peer_disconnect_handler(self._on_peer_disconnect)
         self._send_message_to_webrtc = media_server.send_data_message
-        # Feed the media server the present-state snapshot so it can *push*
-        # pose over the unreliable/unordered `pose` data channel at a steady
-        # rate (immune to Wi-Fi jitter), instead of the client polling
-        # `get_state` on the reliable-ordered channel. No-op on older media
-        # servers that don't expose the hook (falls back to polling).
+        # Lets the media server push pose on the unordered pose channel.
         if hasattr(media_server, "set_pose_provider"):
             media_server.set_pose_provider(self.backend.build_state_json)
 
@@ -1720,9 +1537,7 @@ class CommandServer:
         self._jsonrpc_handler = handler
 
     def _handle_webrtc_message(self, peer_id: str, message: str) -> None:
-        # A fresh command means someone owns the robot again: cancel any pending
-        # idle-reset goto_sleep so it doesn't fight the new session. Runs on the
-        # same loop as the task, so the cancel is race-free.
+        # A new command means a new owner: cancel any pending idle reset.
         self._cancel_idle_reset()
 
         def send(resp: dict[str, Any]) -> None:
@@ -1733,8 +1548,6 @@ class CommandServer:
         except (json.JSONDecodeError, ValueError):
             obj = None
 
-        # JSON-RPC frames go to the app relay; legacy {"type": ...} commands
-        # fall through to command_adapter. Both share the DataChannel.
         if self._jsonrpc_handler is not None and looks_like_jsonrpc(obj):
             self._jsonrpc_handler(message, send)
             return
@@ -1744,8 +1557,7 @@ class CommandServer:
         except Exception as e:
             self.logger.error(f"WebRTC invalid command: {e}")
             resp: dict[str, Any] = {"status": "error", "error": f"Invalid command: {e}"}
-            # Echo the type so the client fails the matching call, e.g. a
-            # command this daemon is too old to know, instead of timing out.
+            # Echo the type so the client fails that call instead of timing out.
             kind = obj.get("type") if isinstance(obj, dict) else None
             if isinstance(kind, str):
                 resp["command"] = kind
@@ -1761,21 +1573,10 @@ class CommandServer:
         if self._send_message_to_webrtc:
             self._send_message_to_webrtc(peer_id, json.dumps(response))
 
-    # ------------------------------------------------------------------
-    # Idle reset (clean state when no managed app owns the robot)
-    # ------------------------------------------------------------------
-
-    # Grace period before an idle reset actually moves the robot. A transient
-    # drop (Wi-Fi blip, fast session hand-off, quick app switch) frees the lock
-    # and immediately reschedules a new owner; waiting this long before starting
-    # goto_sleep lets that reconnect cancel the reset *before* any motion, so we
-    # don't start a trajectory only to yank it mid-flight and leave the robot in
-    # an intermediate pose.
+    # Lets a quick reconnect cancel the reset before any motion starts.
     IDLE_RESET_DEBOUNCE_S: float = 1.5
 
-    # Longer grace used when the slot was released on purpose for a successor
-    # (covers a Space cold-start). Also bounds how long a client that died on
-    # the endSession path keeps the robot needlessly awake.
+    # Covers a Space cold start after a deliberate hand-off.
     IDLE_RESET_HANDOFF_GRACE_S: float = 15.0
 
     def request_idle_reset(self, *, expect_handoff: bool = False) -> None:
