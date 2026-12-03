@@ -423,8 +423,61 @@ async def test_apps_list_installed_is_trimmed() -> None:
             "emoji": "🎤",
             "private": False,
             "custom_app_url": "http://0.0.0.0:7860/",
+            "custom_app_lan_url": None,
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_apps_list_installed_gives_the_lan_url_on_a_wireless_robot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(jsonrpc_relay, "get_ip_address", lambda: "192.168.1.97")
+    daemon: Any = SimpleNamespace(wireless_version=True)
+    relay = JsonRpcRelay(
+        FakeManagerWithInstalled(), broadcast=lambda _: None, daemon=daemon
+    )
+    reply = await _call(relay, "apps.list_installed")
+    app = reply["result"]["apps"][0]
+    assert app["custom_app_url"] == "http://0.0.0.0:7860/"
+    assert app["custom_app_lan_url"] == "http://192.168.1.97:7860/"
+
+
+@pytest.mark.asyncio
+async def test_apps_list_installed_has_no_lan_url_on_a_lite() -> None:
+    daemon: Any = SimpleNamespace(wireless_version=False)
+    relay = JsonRpcRelay(
+        FakeManagerWithInstalled(), broadcast=lambda _: None, daemon=daemon
+    )
+    reply = await _call(relay, "apps.list_installed")
+    assert reply["result"]["apps"][0]["custom_app_lan_url"] is None
+
+
+@pytest.mark.parametrize(
+    ("url", "host", "expected"),
+    [
+        ("http://0.0.0.0:7860/", "10.0.0.5", "http://10.0.0.5:7860/"),
+        (
+            "http://localhost:8042/settings?x=1",
+            "10.0.0.5",
+            "http://10.0.0.5:8042/settings?x=1",
+        ),
+        ("http://127.0.0.1/", "10.0.0.5", "http://10.0.0.5/"),
+        ("http://[::]:7860/", "10.0.0.5", "http://10.0.0.5:7860/"),
+        (
+            "http://reachy-mini.local:7860/",
+            "10.0.0.5",
+            "http://reachy-mini.local:7860/",
+        ),
+        ("http://0.0.0.0:7860/", None, None),
+        ("ftp://0.0.0.0/", "10.0.0.5", None),
+        ("not a url", "10.0.0.5", None),
+        (None, "10.0.0.5", None),
+        ("http://0.0.0.0:99999/", "10.0.0.5", None),
+    ],
+)
+def test_lan_url(url: Any, host: str | None, expected: str | None) -> None:
+    assert jsonrpc_relay._lan_url(url, host) == expected
 
 
 @pytest.mark.asyncio
