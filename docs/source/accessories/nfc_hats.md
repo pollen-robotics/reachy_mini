@@ -8,7 +8,7 @@ Snap a hat onto Reachy Mini's head and it becomes that character: the hat switch
 
 The [Accessory Pack](https://store.pollen-robotics.com/products/reachy-mini-accessory-pack) contains:
 
-- **1 NFC upgrade module**: a 3D-printed part with built-in magnets, an electronic board with the NFC reader, and a USB cable. It fits inside Reachy Mini's head with a few screws, no glue needed.
+- **1 NFC upgrade module**: a 3D-printed part with built-in magnets, an electronic board with the NFC reader, and a USB cable. It slides into the top of Reachy Mini's head, no glue needed.
 - **3 magnetic hats** with built-in NFC tags: a chef hat, a crown (with its gems) and a pirate hat (with its feather).
 - **4 extra NFC tags and 8 magnets**, to make your own accessories.
 
@@ -30,22 +30,26 @@ Compatible with Reachy Mini (Wireless) and Reachy Mini Lite. It needs the robot 
 
 <!-- TODO: add the installation video here. -->
 
-The NFC module goes inside the head, between the head board and the USB cable coming from the body.
+About 10 minutes. Some steps differ between Reachy Mini (Wireless) and Reachy Mini Lite. The assembly guide that comes in the box shows every step: [download it as a PDF](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/nfc-kit-assembly-guide.pdf) to print it.
 
-1. Switch Reachy Mini off and unplug it, then open its head.
-2. Unplug the USB cable coming from the body from the head board, and plug it into the NFC board's **J4** port. Connect the NFC board's **J1** port to the head board with the module's USB cable.
+![Assembly guide, page 1](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/nfc-kit-assembly-guide-1.jpg)
+![Assembly guide, page 2](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/nfc-kit-assembly-guide-2.jpg)
 
-   ![NFC module plugged](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/nfc-install-1-plug.jpg)
+From the kit you need the 3D-printed module, the electronic board, the 3 screws and the USB cable. You also need your Reachy Mini and its screwdriver.
 
-3. Clip the NFC module onto the head shell.
+Before you start, update your Reachy Mini to the latest version, then switch it off and unplug it.
 
-   ![NFC module clipped to the shell](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/nfc-install-2-clip.jpg)
+1. **Screw on the board.** Line up the three holes of the board and the module, then fasten the 3 screws. Snug is enough, don't force.
+2. **Plug the USB cable into the board.** On a Wireless, use the straight end. On a Lite, use the angled end.
+3. **Remove the 4 screws** at the back of the head: 2 on top, next to the antennas, and 2 underneath (tilt the head to reach them). Keep all four.
+4. **Open the head.** Turn the robot around, pull the face off gently and lay it down in front. Don't pull on its two ribbon cables. Then slide the microphone module out of the top of the head.
+5. **Connect the kit.**
+   - On a Wireless: unplug the USB cable already plugged in the middle of the head, plug it into the free port on the kit's board, then plug the kit's cable into the port you just freed. Cable too tight? Loosen its clip with the screwdriver to get some slack.
+   - On a Lite: plug the kit's cable into the free USB port inside the head.
+6. **Slide the kit in** the slot at the top of the head, board face down, magnets up. Then slide the microphone module back into the head.
+7. **Close the head.** Tuck the ribbon cables back in and press the face on: make sure no cable gets pinched. Turn the robot around and put the 4 screws back.
 
-4. Put the microphone back in place, on top of the NFC module.
-
-   ![Microphone on top of the NFC module](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/accessories/nfc-install-3-mic.jpg)
-
-5. Close the head and switch Reachy Mini on. In the mobile app, [NFC settings](#nfc-settings) should show **Reader connected**.
+Switch Reachy Mini on. In the mobile app, [NFC settings](#nfc-settings) should show **Reader connected**.
 
 ## With the mobile app
 
