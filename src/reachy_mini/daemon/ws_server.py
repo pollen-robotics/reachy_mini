@@ -28,8 +28,10 @@ from reachy_mini.io.protocol import (
     AnyCommand,
     GotoTaskRequest,
     PlayMoveTaskRequest,
+    SubscribeImuCmd,
     TaskProgress,
     TaskRequest,
+    UnsubscribeImuCmd,
     message_adapter,
 )
 from reachy_mini.io.publisher import Publisher
@@ -48,6 +50,8 @@ class WSServer(AbstractServer):
 
         # Connected client queues (populated when clients connect via handle_client)
         self._clients: set[asyncio.Queue[str]] = set()
+        # Clients that sent unsubscribe_imu (default is subscribed, for old SDKs)
+        self._imu_muted: set[asyncio.Queue[str]] = set()
 
         # Captured lazily in handle_client() from uvicorn's event loop
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -63,7 +67,7 @@ class WSServer(AbstractServer):
         publisher = Publisher(self._broadcast)
         self.backend.set_joint_positions_publisher(publisher)
         self.backend.set_pose_publisher(publisher)
-        self.backend.set_imu_publisher(publisher)
+        self.backend.set_imu_publisher(Publisher(self._broadcast_imu))
         self.backend.set_recording_publisher(publisher)
 
         # The backend uses this to broadcast unsolicited messages
@@ -85,14 +89,22 @@ class WSServer(AbstractServer):
     # Broadcasting
     # ------------------------------------------------------------------
 
-    def _broadcast(self, msg: str) -> None:
+    def _broadcast_imu(self, msg: str) -> None:
+        """Broadcast to the clients that did not unsubscribe from imu_data."""
+        self._broadcast(msg, skip=self._imu_muted)
+
+    def _broadcast(self, msg: str, skip: set[asyncio.Queue[str]] | None = None) -> None:
         """Thread-safe broadcast to all connected client queues."""
         # No clients: skip the per-tick call_soon_threadsafe wakeup.
         if self._loop is None or not self._clients:
             return
+        if skip and not self._clients - skip:
+            return
 
         def _put(msg: str = msg) -> None:
             for q in list(self._clients):
+                if skip and q in skip:
+                    continue
                 try:
                     q.put_nowait(msg)
                 except asyncio.QueueFull:
@@ -135,7 +147,7 @@ class WSServer(AbstractServer):
 
         send_task = asyncio.create_task(self._send_loop(websocket, queue))
         try:
-            await self._recv_loop(websocket)
+            await self._recv_loop(websocket, queue)
         except WebSocketDisconnect:
             pass
         except Exception as e:
@@ -143,6 +155,7 @@ class WSServer(AbstractServer):
         finally:
             send_task.cancel()
             self._clients.discard(queue)
+            self._imu_muted.discard(queue)
             telemetry.session_end(session_key)
 
     async def _send_loop(self, websocket: WebSocket, queue: asyncio.Queue[str]) -> None:
@@ -151,7 +164,7 @@ class WSServer(AbstractServer):
             msg = await queue.get()
             await websocket.send_text(msg)
 
-    async def _recv_loop(self, websocket: WebSocket) -> None:
+    async def _recv_loop(self, websocket: WebSocket, queue: asyncio.Queue[str]) -> None:
         """Receive and dispatch client messages."""
         while True:
             raw = await websocket.receive_text()
@@ -164,6 +177,10 @@ class WSServer(AbstractServer):
 
             if isinstance(msg, TaskRequest):
                 await self._handle_task_request(msg)
+            elif isinstance(msg, SubscribeImuCmd):
+                self._imu_muted.discard(queue)
+            elif isinstance(msg, UnsubscribeImuCmd):
+                self._imu_muted.add(queue)
             else:
                 self._handle_command(msg)
 
