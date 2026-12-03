@@ -313,22 +313,9 @@ class MujocoCameraSpecs(CameraSpecs):
         CameraResolution.R1280x720at60fps,
     ]
     default_resolution = CameraResolution.R1280x720at60fps
-    # ideal camera matrix
-    K = np.array(
-        [
-            [
-                CameraResolution.R1280x720at60fps.value[0],
-                0.0,
-                CameraResolution.R1280x720at60fps.value[0] / 2,
-            ],
-            [
-                0.0,
-                CameraResolution.R1280x720at60fps.value[1],
-                CameraResolution.R1280x720at60fps.value[1] / 2,
-            ],
-            [0.0, 0.0, 1.0],
-        ]
-    )
+    # Pinhole of the MJCF eye_camera: 1280x720, fovy 80 degrees.
+    _f = 720 / 2 / np.tan(np.deg2rad(80.0) / 2)
+    K = np.array([[_f, 0.0, 640.0], [0.0, _f, 360.0], [0.0, 0.0, 1.0]])
     D = np.zeros((5,))  # no distortion
 
 

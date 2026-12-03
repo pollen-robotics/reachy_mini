@@ -1,10 +1,11 @@
-"""Camera intrinsics from sensor crops."""
+"""Camera intrinsics from sensor crops, and the sim camera."""
 
 import numpy as np
 import pytest
 
 from reachy_mini.media.camera_constants import (
     GenericWebcamSpecs,
+    MujocoCameraSpecs,
     ReachyMiniLiteCamSpecs,
     ReachyMiniWirelessCamSpecs,
 )
@@ -71,6 +72,16 @@ def test_unlisted_size_is_a_resize():
     half = intrinsics_for_resolution(specs, (960, 540))
     full = intrinsics_for_resolution(specs, (1920, 1080))
     np.testing.assert_allclose(half[:2], full[:2] / 2)
+
+
+def test_mujoco_matches_the_rendered_eye_camera():
+    """The sim K is the MJCF eye_camera pinhole, centered at any frame size."""
+    K = intrinsics_for_resolution(MujocoCameraSpecs(), (320, 180))
+    np.testing.assert_allclose(
+        [K[0, 0], K[1, 1], K[0, 2], K[1, 2]],
+        [107.26, 107.26, 160.0, 90.0],
+        atol=0.01,
+    )
 
 
 def test_webcam_calibrated_at_stream_size_is_unchanged():
