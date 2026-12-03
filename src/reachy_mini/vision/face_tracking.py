@@ -81,11 +81,17 @@ def _area(face: Face) -> float:
     return face.bbox[2] * face.bbox[3]
 
 
+# Aim at the middle of the box's bottom third (about the mouth): aiming at the
+# eyes or nose looks like the robot stares at the hairline, as its camera sits
+# above where people read its gaze.
+_AIM_HEIGHT = 5 / 6
+
+
 def _center(face: Face, width: int, height: int) -> tuple[float, float]:
-    # Aim at the nose, because centering on the eye midpoint makes the robot look slightly above.
+    x, y, w, h = face.bbox
     return (
-        face.nose[0] / max(width - 1, 1) * 2 - 1,
-        face.nose[1] / max(height - 1, 1) * 2 - 1,
+        (x + w / 2) / max(width - 1, 1) * 2 - 1,
+        (y + h * _AIM_HEIGHT) / max(height - 1, 1) * 2 - 1,
     )
 
 

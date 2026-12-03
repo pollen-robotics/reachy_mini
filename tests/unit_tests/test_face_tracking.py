@@ -32,10 +32,11 @@ def test_to_observation_no_face_reports_undetected() -> None:
     assert obs.timestamp == 2.0
 
 
-def test_to_observation_normalizes_nose_and_roll() -> None:
-    """The aim point is the normalized nose and roll is the signed eye angle."""
+def test_to_observation_aims_at_the_box_bottom_third_and_reports_roll() -> None:
+    """The aim point is the middle of the box's bottom third; roll is the eye angle."""
+    # Box rows -0.5..1.3: its bottom third's middle (5/6 down) is row 1.0, the center.
     obs = to_observation(
-        _face((0.0, 0.0, 2.0, 2.0), (0.0, 0.0), (2.0, 2.0), (1.0, 1.0)),
+        _face((0.0, -0.5, 2.0, 1.8), (0.0, 0.0), (2.0, 2.0), (1.0, 1.0)),
         3,
         3,
         np.eye(3),
@@ -54,7 +55,7 @@ def test_face_tracker_filters_emitted_detection_sequence() -> None:
 
     def emit(nose_x: float, timestamp: float) -> tuple[float, float] | None:
         face = _face(
-            (nose_x - 5.0, 45.0, 10.0, 10.0),
+            (nose_x - 5.0, 40.0, 10.0, 12.0),
             (nose_x - 2.0, 48.0),
             (nose_x + 2.0, 48.0),
             (nose_x, 50.0),
@@ -78,13 +79,13 @@ def test_face_tracker_resets_filter_after_target_loss() -> None:
     camera_matrix = np.eye(3)
     distortion = np.zeros(5)
     old_face = _face(
-        (45.0, 45.0, 10.0, 10.0),
+        (45.0, 40.0, 10.0, 12.0),
         (48.0, 48.0),
         (52.0, 48.0),
         (50.0, 50.0),
     )
     new_face = _face(
-        (5.0, 45.0, 10.0, 10.0),
+        (5.0, 40.0, 10.0, 12.0),
         (8.0, 48.0),
         (12.0, 48.0),
         (10.0, 50.0),
