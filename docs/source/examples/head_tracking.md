@@ -1,6 +1,6 @@
 # Head Tracking
 
-This example enables daemon-side head tracking: Reachy Mini turns its head to follow the closest face, aiming at the nose. Detection runs inside the daemon (YuNet on ONNX Runtime), so the script only toggles tracking and polls the latest face target.
+This example enables daemon-side head tracking: Reachy Mini turns its head to follow the closest face, aiming at the lower third of the face. Detection runs inside the daemon (YuNet on ONNX Runtime), so the script only toggles tracking and polls the latest face target.
 
 Run with:
 ```bash
