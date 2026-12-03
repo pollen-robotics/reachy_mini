@@ -26,7 +26,7 @@ Example usage:
 import logging
 from dataclasses import dataclass, field, fields
 from enum import Enum
-from typing import List
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import numpy.typing as npt
@@ -80,8 +80,9 @@ class CameraResolution(Enum):
 
     """
 
-    # TODO check that adding crop factor here doesn't break anything
     # (width, height, fps, crop_factor)
+    # crop_factor is deprecated and unused: it came from a crop analysis that
+    # normalised x and y separately. Per-mode geometry is CameraSpecs.mode_scale.
     R1536x864at40fps = (1536, 864, 40, 1.0)
 
     R1280x720at60fps = (1280, 720, 60, 1.0)
@@ -125,6 +126,13 @@ class CameraSpecs:
             lengths and principal point coordinates.
         D (npt.NDArray[np.float64]): 5-element array containing distortion coefficients
             (k1, k2, p1, p2, k3) for radial and tangential distortion.
+        calibration_size (Optional[Tuple[int, int]]): (width, height) of the frame
+            ``K`` was calibrated on. ``None`` means the default resolution.
+        mode_crop (Dict[Tuple[int, int], Tuple[int, int, int, int]]): per native
+            capture mode (width, height), the region of the calibration frame it
+            shows, as (x, y, width, height). The daemon only captures the
+            default mode, so SDK frames use its entry. Use
+            ``camera_utils.intrinsics_for_resolution`` to get ``K`` for a frame.
 
     Note:
         The intrinsic matrix K has the format:
@@ -160,6 +168,10 @@ class CameraSpecs:
     pid = 0
     K: npt.NDArray[np.float64] = field(default_factory=lambda: np.eye(3))
     D: npt.NDArray[np.float64] = field(default_factory=lambda: np.zeros((5,)))
+    calibration_size: Optional[Tuple[int, int]] = None
+    mode_crop: Dict[Tuple[int, int], Tuple[int, int, int, int]] = field(
+        default_factory=dict
+    )
 
     def __post_init__(self) -> None:
         """Restore subclass class-variable overrides after dataclass __init__."""
@@ -200,22 +212,19 @@ class ReachyMiniLiteCamSpecs(CameraSpecs):
     """Reachy Mini Lite camera specifications."""
 
     name = "lite"
+    # The daemon captures 1080p only; 3840x2160 is that stream upscaled.
     available_resolutions = [
         CameraResolution.R1920x1080at60fps,
-        CameraResolution.R3840x2592at30fps,
         CameraResolution.R3840x2160at30fps,
-        CameraResolution.R3264x2448at30fps,
     ]
     default_resolution = CameraResolution.R1920x1080at60fps
     vid = 0x38FB
     pid = 0x1002
-    # K = np.array(
-    # [
-    # [821.515, 0.0, 962.241],
-    # [0.0, 820.830, 542.459],
-    # [0.0, 0.0, 1.0],
-    # ]
-    # )
+    calibration_size = (3840, 2592)
+    # 1080p is the 3840x2160 center crop halved, square pixels (a ChArUco
+    # calibration at 1080p gives fx 1000.5). The other USB modes are centered
+    # crops too: 3840x2160 (0, 216), 3264x2448 (288, 72).
+    mode_crop = {(1920, 1080): (0, 216, 3840, 2160)}
     K = np.array(
         [
             [2001.8076426486707, 0.0, 1905.876059826701],
@@ -243,21 +252,47 @@ class ReachyMiniLiteCamSpecs(CameraSpecs):
 
 
 @dataclass
-class ReachyMiniWirelessCamSpecs(ReachyMiniLiteCamSpecs):
-    """Reachy Mini Wireless camera specifications."""
+class ReachyMiniWirelessCamSpecs(CameraSpecs):
+    """Reachy Mini Wireless camera specifications (imx708 wide over CSI)."""
 
     name = "wireless"
+    # The daemon captures 720p@30 only; the others are that stream upscaled.
     available_resolutions = [
         CameraResolution.R1280x720at30fps,  # Default for H264 Level 3.1 (Safari/WebKit)
         CameraResolution.R1920x1080at30fps,
         CameraResolution.R1280x720at60fps,
-        CameraResolution.R3840x2592at10fps,
         CameraResolution.R3840x2160at10fps,
-        CameraResolution.R3264x2448at10fps,
         CameraResolution.R3072x1728at10fps,
     ]
     # 720p@30fps for H264 Level 3.1 compatibility (Safari/WebKit)
     default_resolution = CameraResolution.R1280x720at30fps
+    # Calibrated in native sensor pixels (full 4608x2592 array).
+    calibration_size = (4608, 2592)
+    # Default view: the 3072x1728 center crop libcamera picks on its own for
+    # 720p; the daemon pins it (scaler-crop) where libcamerasrc allows.
+    mode_crop = {(1280, 720): (768, 432, 3072, 1728)}
+    # ChArUco calibration of the full field (64 views over the whole frame,
+    # 2x2 binned 2304x1296, rational model, 0.83 px RMS), scaled to native
+    # pixels. Reprojects independent 720p views at 0.50 px RMS.
+    K = np.array(
+        [
+            [1942.2627885868615, 0.0, 2316.3799201486063],
+            [0.0, 1939.1616353790337, 1285.0119532534134],
+            [0.0, 0.0, 1.0],
+        ]
+    )
+    D = np.array(
+        [
+            -1.2851617689670671,
+            0.9313270874670934,
+            -0.0008573330485092698,
+            0.0005203732230589112,
+            -0.07929089938673839,
+            -1.2369194088623883,
+            0.825886806712851,
+            -0.014028218838688168,
+        ]
+    )
 
 
 @dataclass
