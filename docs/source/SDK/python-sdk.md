@@ -76,6 +76,14 @@ with ReachyMini() as mini:
 
 ```
 
+The first `mini.imu` read subscribes your app to the 50 Hz IMU stream (it waits up to 0.5 s for a first sample), and the stream stays on until the app disconnects. Use `mini.imu` when you read the IMU continuously. For an occasional reading, ask the daemon instead, which keeps the stream off:
+
+```python
+import requests
+
+imu_data = requests.get("http://localhost:8000/api/state/imu").json()  # None on a Lite
+```
+
 
 ### Audio 🎙️ 🔊
 
