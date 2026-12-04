@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import contextvars
 import logging
+import math
 import threading
 import time
 import typing
@@ -55,10 +56,7 @@ from reachy_mini.utils.interpolation import (
     time_trajectory,
 )
 from reachy_mini.vision.face_tracking import FaceTracker
-from reachy_mini.vision.look_at import (
-    default_head_to_camera_transform,
-    look_at_image_pose,
-)
+from reachy_mini.vision.look_at import default_head_to_camera_transform
 
 # Gaze trim added to lower head-tracking aim pitch. This pose feels better
 # (subjective) and also improves the orientation of the microphone when
@@ -241,10 +239,17 @@ class Backend:
         self._tracking_enabled = False
         self._tracking_requested_weight = 1.0
         self._tracking_weight = 0.0
-        self._tracking_alpha = 0.15
+        # Aim servo: each control tick moves the aim angles by
+        # clip(p * error, +/-max_step) toward the latest absolute target angles
+        # published by the detector thread. p is main's former easing constant;
+        # max_step is a per-tick velocity limit (~90 deg/s at 50 Hz).
+        self._tracking_p = 0.15
+        self._tracking_max_step_rad = float(np.radians(1.8))
         self._tracking_lost_timeout = 2.0
         self._tracking_aim: Annotated[NDArray[np.float64], (4, 4)] | None = None
-        self._tracking_target_pose: Annotated[NDArray[np.float64], (4, 4)] | None = None
+        self._tracking_aim_rpy: tuple[float, float, float] | None = None
+        self._tracking_target_rpy: tuple[float, float, float] | None = None
+        self._tracking_seq = 0
         self._last_face_seen: float | None = None
         self._tracker: FaceTracker | None = None
         self._tracking_lock = threading.Lock()
@@ -595,107 +600,101 @@ class Backend:
     def clear_tracking_aim(self) -> None:
         """Clear the tracking aim, latched target, and latest detected face."""
         self._tracking_aim = None
-        self._tracking_target_pose = None
+        self._tracking_aim_rpy = None
+        self._tracking_target_rpy = None
+        self._tracking_seq = 0
         self._tracking_weight = 0.0
         self._last_face_seen = None
         self._face_target = FaceTarget()
         self.ik_required = True
 
-    def step_head_tracking(self) -> None:
-        """Ease the aim toward the latest target, holding then recentering on loss.
+    @staticmethod
+    def _pose_rpy(
+        pose: Annotated[NDArray[np.float64], (4, 4)],
+    ) -> tuple[float, float, float]:
+        """Extract (roll, pitch, yaw), extrinsic x-y-z radians, from a pose."""
+        roll, pitch, yaw = R.from_matrix(pose[:3, :3]).as_euler("xyz")
+        return (float(roll), float(pitch), float(yaw))
 
-        A brief detection gap holds the last aim; a sustained loss returns the aim
-        to the neutral head pose so the robot recenters instead of freezing where
-        the person left the frame.
+    def step_head_tracking(self) -> None:
+        """Servo the aim one bounded step toward the latest target angles.
+
+        The detector thread publishes the absolute head orientation that looks
+        at the face. Each tick converts the latest one to angles, adds the gaze
+        trim and moves the aim by ``clip(p * error, +/-max_step)``: the same
+        small cost whatever the detection rate. Re-applying a stale absolute
+        target converges and stops, so no timestamps are needed. A brief
+        detection gap holds the last target; a sustained loss returns the aim
+        to neutral, then fades the weight out and hands the head back to the
+        client.
         """
         with self._tracking_lock:
             if not self._tracking_enabled or self._tracking_requested_weight <= 0.0:
                 return
             now = time.monotonic()
             if self._tracker is not None:
-                obs = self._tracker.latest()
-                if obs is not None:
-                    self.set_tracking_face(
-                        obs.center,
-                        obs.roll,
-                        obs.width,
-                        obs.height,
-                        obs.camera_matrix,
-                        obs.distortion,
-                        obs.timestamp,
-                    )
-                    if obs.center is not None:
+                # Share the current head orientation so the detector can turn
+                # a face pixel into an absolute orientation.
+                self._tracker.publish_head_pose(self.get_current_head_pose()[:3, :3])
+                target = self._tracker.latest()
+                if target is not None and target.seq != self._tracking_seq:
+                    self._tracking_seq = target.seq
+                    if target.detected:
+                        roll, pitch, yaw = R.from_matrix(target.rotation).as_euler(
+                            "xyz"
+                        )
+                        self._tracking_target_rpy = (
+                            float(roll),
+                            float(pitch) + _TRACKING_PITCH_TRIM_RAD,
+                            float(yaw),
+                        )
+                        self._tracking_weight = self._tracking_requested_weight
                         self._last_face_seen = now
+                        self._face_target = FaceTarget(
+                            detected=True,
+                            x=target.x,
+                            y=target.y,
+                            roll=target.face_roll,
+                            ts=now,
+                        )
+                    else:
+                        # Hold the last target on a transient loss so the head
+                        # doesn't lurch to neutral.
+                        self._face_target = FaceTarget(detected=False, ts=now)
             face_lost = (
                 self._last_face_seen is not None
                 and now - self._last_face_seen >= self._tracking_lost_timeout
             )
             if face_lost:
-                self._tracking_target_pose = self.INIT_HEAD_POSE.copy()
-            if self._tracking_target_pose is None:
+                self._tracking_target_rpy = (0.0, 0.0, 0.0)
+            if self._tracking_target_rpy is None:
                 return
-            if self._tracking_aim is None:
-                self._tracking_aim = self.get_current_head_pose()
-            self._tracking_aim = linear_pose_interpolation(
-                self._tracking_aim, self._tracking_target_pose, self._tracking_alpha
+            if self._tracking_aim_rpy is None:
+                self._tracking_aim_rpy = self._pose_rpy(self.get_current_head_pose())
+            max_step = self._tracking_max_step_rad
+            roll, pitch, yaw = (
+                current
+                + min(
+                    max(
+                        self._tracking_p * math.remainder(target - current, math.tau),
+                        -max_step,
+                    ),
+                    max_step,
+                )
+                for current, target in zip(
+                    self._tracking_aim_rpy, self._tracking_target_rpy
+                )
+            )
+            self._tracking_aim_rpy = (roll, pitch, yaw)
+            self._tracking_aim = create_head_pose(
+                roll=roll, pitch=pitch, yaw=yaw, degrees=False
             )
             self.ik_required = True
-            if face_lost and np.allclose(
-                self._tracking_aim, self.INIT_HEAD_POSE, atol=1e-3
-            ):
+            if face_lost and all(abs(angle) < 1e-3 for angle in self._tracking_aim_rpy):
                 # Fade the weight out so the head eases back to the client pose.
-                self._tracking_weight *= 1.0 - self._tracking_alpha
+                self._tracking_weight *= 1.0 - self._tracking_p
                 if self._tracking_weight < 1e-3:
                     self.clear_tracking_aim()
-
-    def set_tracking_face(
-        self,
-        center: tuple[float, float] | None,
-        roll: float | None,
-        width: int,
-        height: int,
-        camera_matrix: NDArray[np.float64],
-        distortion: NDArray[np.float64],
-        timestamp: float,
-    ) -> None:
-        """Latch the tracking target from a face observation in tracker-frame pixels."""
-        if not self._tracking_enabled:
-            return
-
-        if center is None:
-            # Hold the last target on a transient loss so the head doesn't lurch to neutral.
-            self._face_target = FaceTarget(detected=False, ts=timestamp)
-            return
-
-        x_norm = float(center[0])
-        y_norm = float(center[1])
-        self._tracking_weight = self._tracking_requested_weight
-        self._face_target = FaceTarget(
-            detected=True,
-            x=x_norm,
-            y=y_norm,
-            roll=roll,
-            ts=timestamp,
-        )
-
-        u = (x_norm + 1.0) * 0.5 * max(width - 1, 1)
-        v = (y_norm + 1.0) * 0.5 * max(height - 1, 1)
-        try:
-            target_pose = look_at_image_pose(
-                u=u,
-                v=v,
-                K=camera_matrix,
-                D=distortion,
-                T_world_head=self.get_current_head_pose(),
-                T_head_cam=self.T_head_cam,
-            )
-            roll_a, pitch_a, yaw_a = R.from_matrix(target_pose[:3, :3]).as_euler("xyz")
-            target_pose[:3, :3] = R.from_euler(
-                "xyz", [roll_a, pitch_a + _TRACKING_PITCH_TRIM_RAD, yaw_a]
-            ).as_matrix()
-            self._tracking_target_pose = target_pose
-        except Exception as e:
-            self.logger.warning("Head-tracking aim update failed: %s", e)
 
     def get_tracked_face(self) -> FaceTarget:
         """Return the latest face target observed by daemon-side tracking."""
