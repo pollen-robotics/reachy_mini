@@ -281,7 +281,7 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
             # command then applies without a restart: daemon status + central
             # relay (via apply_robot_name) and the LAN mDNS record (re-register).
             daemon_instance = app.state.daemon
-            if daemon_instance.backend is not None:
+            if daemon_instance.commands is not None:
 
                 def _apply_robot_name_live(
                     name: str,
@@ -291,7 +291,7 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
                     _daemon.apply_robot_name(name)
                     _mdns.update_name(name)
 
-                daemon_instance.backend.set_robot_name_callback(_apply_robot_name_live)
+                daemon_instance.commands.set_robot_name_callback(_apply_robot_name_live)
 
             # Start the NFC reader unless it was switched off.
             if (

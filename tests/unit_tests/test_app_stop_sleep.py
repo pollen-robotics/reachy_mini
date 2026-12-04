@@ -34,10 +34,13 @@ def _manager_with_head_pose(head_pose: np.ndarray) -> tuple[AppManager, AsyncMoc
         SLEEP_HEAD_POSE=Backend.SLEEP_HEAD_POSE,
         reset_to_init=reset_to_init,
         set_motor_control_mode=MagicMock(),
-        request_idle_reset=MagicMock(),
         stop_running_move=AsyncMock(),
     )
-    mngr = AppManager(daemon=SimpleNamespace(backend=backend))
+    mngr = AppManager(
+        daemon=SimpleNamespace(
+            backend=backend, commands=SimpleNamespace(request_idle_reset=MagicMock())
+        )
+    )
     mngr.current_app = _fake_current_app()  # type: ignore[assignment]
     return mngr, reset_to_init
 
@@ -59,7 +62,7 @@ async def test_stop_returns_to_zero_when_awake() -> None:
     mngr, reset_to_init = _manager_with_head_pose(np.eye(4))
     await mngr.stop_current_app()
     reset_to_init.assert_awaited_once()
-    mngr.daemon.backend.request_idle_reset.assert_not_called()
+    mngr.daemon.commands.request_idle_reset.assert_not_called()
     assert mngr.current_app is None
 
 
@@ -69,7 +72,7 @@ async def test_failed_stop_reset_falls_back_to_the_idle_reset() -> None:
     mngr, reset_to_init = _manager_with_head_pose(np.eye(4))
     reset_to_init.side_effect = RuntimeError("motor bus error")
     await mngr.stop_current_app()
-    mngr.daemon.backend.request_idle_reset.assert_called_once_with()
+    mngr.daemon.commands.request_idle_reset.assert_called_once_with()
     assert mngr.current_app is None
 
 
@@ -85,7 +88,7 @@ async def test_stop_pose_failure_clears_app() -> None:
 
     mngr.daemon.backend.stop_running_move.assert_awaited_once_with()
     reset_to_init.assert_not_awaited()
-    mngr.daemon.backend.request_idle_reset.assert_called_once_with()
+    mngr.daemon.commands.request_idle_reset.assert_called_once_with()
     assert mngr.current_app is None
 
 
