@@ -3248,7 +3248,7 @@ wheels = [
 
 [[package]]
 name = "reachy-mini"
-version = "1.16.0.dev0"
+version = "1.16.0rc1"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
