@@ -1,0 +1,2 @@
+INFO     reachy_mini.daemon.backend.abstract:abstract.py:135 Using AnalyticalKinematics kinematics engine
+WARNING  reachy_mini.daemon.backend.abstract:commands.py:809 upload_audio_chunk: slot big exceeds 8 wire bytes; dropping slot

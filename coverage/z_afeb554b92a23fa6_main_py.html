@@ -65,7 +65,7 @@
             <a id="nextFileLink" class="nav" href="z_afeb554b92a23fa6_middleware_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.17.5">coverage.py v7.17.5</a>,
-            created at 2026-12-04 13:31 +0000
+            created at 2026-12-04 13:35 +0000
         </p>
         <aside class="hidden">
             <button type="button" class="button_next_chunk" data-shortcut="j"></button>
@@ -363,7 +363,7 @@
     <p class="pln"><span class="n"><a id="t281" href="#t281">281</a></span><span class="t">            <span class="com"># command then applies without a restart: daemon status + central</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t282" href="#t282">282</a></span><span class="t">            <span class="com"># relay (via apply_robot_name) and the LAN mDNS record (re-register).</span>&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t283" href="#t283">283</a></span><span class="t">            <span class="nam">daemon_instance</span> <span class="op">=</span> <span class="nam">app</span><span class="op">.</span><span class="nam">state</span><span class="op">.</span><span class="nam">daemon</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run"><span class="n"><a id="t284" href="#t284">284</a></span><span class="t">            <span class="key">if</span> <span class="nam">daemon_instance</span><span class="op">.</span><span class="nam">backend</span> <span class="key">is</span> <span class="key">not</span> <span class="key">None</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t284" href="#t284">284</a></span><span class="t">            <span class="key">if</span> <span class="nam">daemon_instance</span><span class="op">.</span><span class="nam">commands</span> <span class="key">is</span> <span class="key">not</span> <span class="key">None</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t285" href="#t285">285</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t286" href="#t286">286</a></span><span class="t">                <span class="key">def</span> <span class="nam">_apply_robot_name_live</span><span class="op">(</span>&nbsp;</span><span class="r"></span></p>
     <p class="run run2"><span class="n"><a id="t287" href="#t287">287</a></span><span class="t">                    <span class="nam">name</span><span class="op">:</span> <span class="nam">str</span><span class="op">,</span>&nbsp;</span><span class="r"></span></p>
@@ -373,7 +373,7 @@
     <p class="mis show_mis"><span class="n"><a id="t291" href="#t291">291</a></span><span class="t">                    <span class="nam">_daemon</span><span class="op">.</span><span class="nam">apply_robot_name</span><span class="op">(</span><span class="nam">name</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
     <p class="mis show_mis"><span class="n"><a id="t292" href="#t292">292</a></span><span class="t">                    <span class="nam">_mdns</span><span class="op">.</span><span class="nam">update_name</span><span class="op">(</span><span class="nam">name</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t293" href="#t293">293</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
-    <p class="run"><span class="n"><a id="t294" href="#t294">294</a></span><span class="t">                <span class="nam">daemon_instance</span><span class="op">.</span><span class="nam">backend</span><span class="op">.</span><span class="nam">set_robot_name_callback</span><span class="op">(</span><span class="nam">_apply_robot_name_live</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t294" href="#t294">294</a></span><span class="t">                <span class="nam">daemon_instance</span><span class="op">.</span><span class="nam">commands</span><span class="op">.</span><span class="nam">set_robot_name_callback</span><span class="op">(</span><span class="nam">_apply_robot_name_live</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t295" href="#t295">295</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t296" href="#t296">296</a></span><span class="t">            <span class="com"># Start the NFC reader unless it was switched off.</span>&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t297" href="#t297">297</a></span><span class="t">            <span class="key">if</span> <span class="op">(</span>&nbsp;</span><span class="r"></span></p>
@@ -1101,7 +1101,7 @@
             <a class="nav" href="z_afeb554b92a23fa6_middleware_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.17.5">coverage.py v7.17.5</a>,
-            created at 2026-12-04 13:31 +0000
+            created at 2026-12-04 13:35 +0000
         </p>
     </div>
 </footer>
