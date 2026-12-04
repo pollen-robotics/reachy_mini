@@ -176,6 +176,73 @@ def _is_wasapi2src(obj: Optional[GObject.Object]) -> bool:
     return factory is not None and factory.get_name() == "wasapi2src"
 
 
+def build_audio_source(logger: logging.Logger) -> Optional[Gst.Element]:
+    """Build a platform-aware audio source element.
+
+    Shared by the media server and the wake-word detector.
+
+    Detection order:
+    1. .asoundrc — on the wireless CM4 the ``.asoundrc`` file defines
+       ALSA aliases (``reachymini_audio_src``).  When present we use
+       ``alsasrc`` directly, matching the behaviour of the original
+       daemon and avoiding PipeWire clock issues.  The Reachy Mini
+       Audio USB card is checked first: if it is absent, the ALSA
+       aliases in ``.asoundrc`` resolve to a missing ``hw:`` card and
+       ``alsasrc`` would fail to open at pipeline start, tearing
+       down the shared webrtcsink pipeline (video included).
+    2. GstDeviceMonitor — finds the Reachy Mini Audio card by name and
+       returns a platform-native element (pulsesrc, wasapi2src,
+       osxaudiosrc).  Used on Lite and desktop platforms.
+    3. autoaudiosrc — last resort when no Reachy Mini card is found.
+
+    Returns:
+        A GStreamer audio source element, or None if no audio is available.
+
+    """
+    # Wireless CM4: .asoundrc defines reachymini_audio_src alias
+    if has_reachymini_asoundrc():
+        respeaker = init_respeaker_usb()
+        if respeaker is None:
+            logger.warning(
+                "Reachy Mini Audio USB device not found — "
+                "skipping audio capture to keep the video pipeline alive."
+            )
+            return None
+        respeaker.close()
+
+        audiosrc = Gst.ElementFactory.make("alsasrc")
+        audiosrc.set_property("device", "reachymini_audio_src")
+        logger.info("Using ALSA device reachymini_audio_src for capture.")
+        return audiosrc
+
+    id_audio_card = get_audio_device("Source")
+
+    if id_audio_card is not None:
+        if platform.system() == "Windows":
+            audiosrc = Gst.ElementFactory.make("wasapi2src")
+            audiosrc.set_property("device", id_audio_card)
+            # When Windows invalidates the endpoint, post a warning and
+            # feed silence instead of an error that stops the whole
+            # pipeline, video included. `_on_mic_failure` reopens it.
+            if audiosrc.find_property("continue-on-error") is not None:
+                audiosrc.set_property("continue-on-error", True)
+            logger.info(f"Using WASAPI device {id_audio_card} for capture.")
+        elif platform.system() == "Darwin":
+            audiosrc = Gst.ElementFactory.make("osxaudiosrc")
+            audiosrc.set_property("unique-id", id_audio_card)
+            logger.info(f"Using CoreAudio device {id_audio_card} for capture.")
+        else:
+            audiosrc = Gst.ElementFactory.make("pulsesrc")
+            audiosrc.set_property("device", f"{id_audio_card}")
+            logger.info(
+                f"Using PulseAudio/PipeWire device {id_audio_card} for capture."
+            )
+        return audiosrc
+
+    logger.warning("No Reachy Mini audio card found, using default audio source.")
+    return Gst.ElementFactory.make("autoaudiosrc")
+
+
 _gobject_ref: Optional[Callable[[Any], int]] = None
 _gobject_ref_unavailable = False
 
@@ -1465,72 +1532,8 @@ class GstMediaServer:
         return [audioconvert, audioresample, capsfilter]
 
     def _build_audio_source(self) -> Optional[Gst.Element]:
-        """Build a platform-aware audio source element.
-
-        Detection order:
-        1. .asoundrc — on the wireless CM4 the ``.asoundrc`` file defines
-           ALSA aliases (``reachymini_audio_src``).  When present we use
-           ``alsasrc`` directly, matching the behaviour of the original
-           daemon and avoiding PipeWire clock issues.  The Reachy Mini
-           Audio USB card is checked first: if it is absent, the ALSA
-           aliases in ``.asoundrc`` resolve to a missing ``hw:`` card and
-           ``alsasrc`` would fail to open at pipeline start, tearing
-           down the shared webrtcsink pipeline (video included).
-        2. GstDeviceMonitor — finds the Reachy Mini Audio card by name and
-           returns a platform-native element (pulsesrc, wasapi2src,
-           osxaudiosrc).  Used on Lite and desktop platforms.
-        3. autoaudiosrc — last resort when no Reachy Mini card is found.
-
-        Returns:
-            A GStreamer audio source element, or None if no audio is available.
-
-        """
-        # Wireless CM4: .asoundrc defines reachymini_audio_src alias
-        if has_reachymini_asoundrc():
-            respeaker = init_respeaker_usb()
-            if respeaker is None:
-                self._logger.warning(
-                    "Reachy Mini Audio USB device not found — "
-                    "skipping audio capture to keep the video pipeline alive."
-                )
-                return None
-            respeaker.close()
-
-            audiosrc = Gst.ElementFactory.make("alsasrc")
-            audiosrc.set_property("device", "reachymini_audio_src")
-            self._logger.info("Using ALSA device reachymini_audio_src for capture.")
-            return audiosrc
-
-        id_audio_card = get_audio_device("Source")
-
-        if id_audio_card is not None:
-            if platform.system() == "Windows":
-                audiosrc = Gst.ElementFactory.make("wasapi2src")
-                audiosrc.set_property("device", id_audio_card)
-                # When Windows invalidates the endpoint, post a warning and
-                # feed silence instead of an error that stops the whole
-                # pipeline, video included. `_on_mic_failure` reopens it.
-                if audiosrc.find_property("continue-on-error") is not None:
-                    audiosrc.set_property("continue-on-error", True)
-                self._logger.info(f"Using WASAPI device {id_audio_card} for capture.")
-            elif platform.system() == "Darwin":
-                audiosrc = Gst.ElementFactory.make("osxaudiosrc")
-                audiosrc.set_property("unique-id", id_audio_card)
-                self._logger.info(
-                    f"Using CoreAudio device {id_audio_card} for capture."
-                )
-            else:
-                audiosrc = Gst.ElementFactory.make("pulsesrc")
-                audiosrc.set_property("device", f"{id_audio_card}")
-                self._logger.info(
-                    f"Using PulseAudio/PipeWire device {id_audio_card} for capture."
-                )
-            return audiosrc
-
-        self._logger.warning(
-            "No Reachy Mini audio card found, using default audio source."
-        )
-        return Gst.ElementFactory.make("autoaudiosrc")
+        """Build the mic element, see :func:`build_audio_source`."""
+        return build_audio_source(self._logger)
 
     def _on_bus_message(
         self, bus: Gst.Bus, msg: Gst.Message, pipeline: Gst.Pipeline
