@@ -714,17 +714,20 @@ def _required_str(req: RpcRequest, key: str) -> str:
     return value
 
 
-# Hosts an app binds or names that only make sense on the robot itself.
-_UNROUTABLE_HOSTS = frozenset({"0.0.0.0", "127.0.0.1", "localhost", "::", "::1"})
+# Wildcard hosts: the app listens on every interface, the Wi-Fi one included.
+_WILDCARD_HOSTS = frozenset({"0.0.0.0", "::"})
+# Loopback hosts: the app listens on the robot alone, so no LAN client gets in.
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 def _lan_url(url: Any, lan_host: str | None) -> str | None:
     """Return ``url`` as a client on the robot's LAN reaches it.
 
-    Apps declare their web UI on the address they bind (``0.0.0.0``) or on
-    loopback, neither of which a phone can open. Swap that host for the
-    robot's Wi-Fi address, keeping the scheme, port and path. A URL that
-    already names a real host is returned unchanged.
+    Apps serve their web UI on the host named in ``custom_app_url``. A
+    wildcard host (``0.0.0.0``) listens on Wi-Fi too but can't be opened as
+    is: swap it for the robot's Wi-Fi address, keeping the scheme, port and
+    path. A loopback host never answers from the LAN, so there is no URL to
+    give. A URL that already names a real host is returned unchanged.
     """
     if not isinstance(url, str) or not url:
         return None
@@ -735,7 +738,9 @@ def _lan_url(url: Any, lan_host: str | None) -> str | None:
         return None
     if p.scheme not in ("http", "https") or not p.hostname:
         return None
-    if p.hostname not in _UNROUTABLE_HOSTS:
+    if p.hostname in _LOOPBACK_HOSTS:
+        return None
+    if p.hostname not in _WILDCARD_HOSTS:
         return url
     if lan_host is None:
         return None

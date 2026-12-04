@@ -458,12 +458,15 @@ async def test_apps_list_installed_has_no_lan_url_on_a_lite() -> None:
     [
         ("http://0.0.0.0:7860/", "10.0.0.5", "http://10.0.0.5:7860/"),
         (
-            "http://localhost:8042/settings?x=1",
+            "http://0.0.0.0:8042/settings?x=1",
             "10.0.0.5",
             "http://10.0.0.5:8042/settings?x=1",
         ),
-        ("http://127.0.0.1/", "10.0.0.5", "http://10.0.0.5/"),
         ("http://[::]:7860/", "10.0.0.5", "http://10.0.0.5:7860/"),
+        # Loopback only answers on the robot: no LAN URL.
+        ("http://localhost:8042/settings?x=1", "10.0.0.5", None),
+        ("http://127.0.0.1/", "10.0.0.5", None),
+        ("http://[::1]:7860/", "10.0.0.5", None),
         (
             "http://reachy-mini.local:7860/",
             "10.0.0.5",
