@@ -1,1 +1,1 @@
-{"id":"1e456ceb4bcd33de8ce74f0cfa73526d.d41d8cd98f00b204e9800998ecf8427e","fullName":"tests.unit_tests.test_daemon_utils#test_find_serial_port_not_found","name":"test_find_serial_port_not_found","status":"passed","testResultsByEnv":{"default":"6275695b58e0315d4e191a2d389d8c55"}}
+{"id":"1e456ceb4bcd33de8ce74f0cfa73526d.d41d8cd98f00b204e9800998ecf8427e","fullName":"tests.unit_tests.test_daemon_utils#test_find_serial_port_not_found","name":"test_find_serial_port_not_found","status":"passed","testResultsByEnv":{"default":"2d2750a78cb289b3c52047f3079b5eb7"}}
