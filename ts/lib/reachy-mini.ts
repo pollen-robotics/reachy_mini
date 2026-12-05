@@ -1828,7 +1828,7 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
         const sub: LogSubscriber = { onLine, onError };
         const wasEmpty = this._logSubscribers.size === 0;
         this._logSubscribers.add(sub);
-        if (wasEmpty) this._sendCommand({ type: 'subscribe_logs' });
+        if (wasEmpty && this._state === 'streaming') this._sendCommand({ type: 'subscribe_logs' });
 
         let detached = false;
         return () => {
@@ -2306,6 +2306,9 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
             // unsubscribed on the daemon). Sent raw so it doesn't touch the
             // local refcount, which already reflects the live consumer count.
             if (this._poseSubRefs > 0) this._sendCommand({ type: 'subscribe_pose' });
+            // The daemon's log subscription also belongs to the peer, while
+            // the callers' listeners survive a re-dial.
+            if (this._logSubscribers.size > 0) this._sendCommand({ type: 'subscribe_logs' });
             // A fresh session has received no pose frame yet, so a timestamp
             // left over from the previous one must not hold off the poll.
             this._lastPoseFrameAt = 0;
