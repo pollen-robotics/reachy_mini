@@ -213,13 +213,18 @@ Instead:
 </details>
 
 <details>
-<summary><strong>Wireless Acces point doesn't show up - RPI doesn't boot</strong></summary>
+<summary><strong>Wireless Acces point doesn't show up - RPI doesn't boot (no hotspot, no Bluetooth, no motor sound)</strong></summary>
+This can happen even when the light on the base is on. First, make sure the 7V-5A power supply is plugged in.
+
 There is a switch on the board in the head that needs to be in a given position. And if it's not, the AP doesn't show. It's possible that this switch was moved during assembly or maybe even a factory mistake.
 Please check that the switch is on the "debug" and not on "download" position. See the picture below:
 
 ![switch_position](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/wireless_switch.png)
 
-If this switch is in the right position and you still can't see the AP, you may need to re-flash the Raspberry Pi's iso, following the [reflash the RPI Iso tutorial](./platforms/reachy_mini/reflash_the_rpi_ISO.md).
+If this switch is in the right position and you still can't see the AP, look at the board in the head: are any of its LEDs lit?
+
+- **No LED lit:** the head board gets no power. Check the power cable running from the base up to the head: it can come loose in the base if the cables are routed too tightly. Reseat it.
+- **An LED is lit:** the board is powered, but the Raspberry Pi doesn't boot. You may need to re-flash the Raspberry Pi's iso, following the [reflash the RPI Iso tutorial](./platforms/reachy_mini/reflash_the_rpi_ISO.md).
 
 </details>
 
