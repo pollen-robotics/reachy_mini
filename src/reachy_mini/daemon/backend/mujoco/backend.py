@@ -140,7 +140,13 @@ class MujocoBackend(Backend):
             log_level=logging.getLevelName(self.logger.level),
         )
         frame_sender.start()
-        offscreen_renderer = self._get_renderer(camera_name)
+        try:
+            offscreen_renderer = self._get_renderer(camera_name)
+        except Exception as e:
+            # e.g. a machine without an off-screen OpenGL context
+            self.logger.warning("Simulated camera unavailable: %s", e)
+            frame_sender.close()
+            return
         camera_id = self._get_camera_id(camera_name)
 
         while not self.should_stop.is_set():
@@ -205,10 +211,12 @@ class MujocoBackend(Backend):
         if not self.headless:
             viewer.sync()
 
-            rendering_thread = Thread(
-                target=self.rendering_loop, args=(CAMERA_REACHY, 5005), daemon=True
-            )
-            rendering_thread.start()
+        # The head camera is rendered off-screen, so it does not need the
+        # viewer: start it in headless mode too, or the robot has no picture.
+        rendering_thread = Thread(
+            target=self.rendering_loop, args=(CAMERA_REACHY, 5005), daemon=True
+        )
+        rendering_thread.start()
 
         # Update the internal states of the IK and FK to the current configuration
         # This is important to avoid jumps when starting the robot (beore wake-up)
@@ -281,7 +289,7 @@ class MujocoBackend(Backend):
 
         if not self.headless:
             viewer.close()
-            rendering_thread.join()
+        rendering_thread.join()
 
     def get_mj_present_head_pose(self) -> Annotated[npt.NDArray[np.float64], (4, 4)]:
         """Get the current head pose from the Mujoco simulation.
