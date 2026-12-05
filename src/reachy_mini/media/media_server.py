@@ -50,6 +50,7 @@ from reachy_mini.media.camera_constants import (
     MujocoCameraSpecs,
     ReachyMiniLiteCamSpecs,
 )
+from reachy_mini.media.camera_utils import default_crop
 from reachy_mini.media.device_detection import get_audio_device, get_video_device
 from reachy_mini.media.gstreamer_utils import (
     SoundPlaybin,
@@ -115,6 +116,10 @@ PIPELINE_RESTART_WINDOW_S = 60.0
 # camera fails synchronously with libcamerasrc, but only once the state change
 # completes with mfvideosrc (Windows), which takes well under a second.
 PIPELINE_START_TIMEOUT_S = 5
+
+# imx708 mode libcamera picks on its own for 720p: the 3072x1728 center of
+# the sensor, 2x2 binned. Pinned with the specs' default crop.
+IMX708_720P_MODE = "sensor/config,width=1536,height=864,depth=10"
 
 
 @dataclass
@@ -1125,8 +1130,27 @@ class GstMediaServer:
         return elements
 
     def _build_libcamera_source(self) -> list[Gst.Element]:
-        """Build source chain for RPi CSI camera (libcamerasrc)."""
+        """Build source chain for RPi CSI camera (libcamerasrc).
+
+        Where libcamerasrc exposes sensor-config and scaler-crop (recent OS
+        images), pins the sensor mode and crop the specs' K assumes, so an
+        OS update changing libcamera's own choice cannot silently break it.
+        """
         camerasrc = Gst.ElementFactory.make("libcamerasrc")
+        if (
+            camerasrc is not None
+            and camerasrc.find_property("sensor-config") is not None
+            and camerasrc.find_property("scaler-crop") is not None
+        ):
+            camerasrc.set_property(
+                "sensor-config", Gst.Structure.new_from_string(IMX708_720P_MODE)
+            )
+            crop = default_crop(self.camera_specs)
+            Gst.util_set_object_arg(camerasrc, "scaler-crop", "<%d,%d,%d,%d>" % crop)
+        elif camerasrc is not None:
+            self._logger.info(
+                "libcamerasrc has no sensor-config/scaler-crop: sensor mode left to libcamera"
+            )
         caps = Gst.Caps.from_string(
             f"video/x-raw,width={self.resolution[0]},height={self.resolution[1]},"
             f"framerate={self.framerate}/1,format=YUY2,"

@@ -13,7 +13,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from reachy_mini.media.camera_constants import CameraSpecs
-from reachy_mini.media.camera_utils import intrinsics_for_size
+from reachy_mini.media.camera_utils import intrinsics_for_resolution
 from reachy_mini.utils.daemon import CAMERA_PIPE_NAME, CAMERA_SOCKET_PATH
 from reachy_mini.vision.face_detector import Face, FaceDetector
 
@@ -299,7 +299,6 @@ class FaceTracker:
                 )
                 return
 
-        crop_scale = camera_specs.default_resolution.value[3]
         camera_matrix: NDArray[np.float64] | None = None
         playing = False
         feed_lost = False
@@ -341,8 +340,8 @@ class FaceTracker:
                     buf.extract_dup(0, buf.get_size()), dtype=np.uint8
                 ).reshape((frame_height, frame_width, 3))
                 if camera_matrix is None:
-                    camera_matrix = intrinsics_for_size(
-                        camera_specs.K, crop_scale, (frame_width, frame_height)
+                    camera_matrix = intrinsics_for_resolution(
+                        camera_specs, (frame_width, frame_height)
                     )
                 self._process_detections(
                     detector.detect(frame),
