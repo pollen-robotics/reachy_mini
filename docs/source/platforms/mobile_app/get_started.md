@@ -23,15 +23,6 @@ On first launch, the app explains what it does with your data. Tap **Accept and 
 
 At the top right, the wrench opens the [Bluetooth tools](bluetooth_tools.md) and **?** opens **Help & support** (see [Using the app](using.md)). The icon next to your name signs you out.
 
-### Android 17: connect over Wi-Fi
-
-If Android asks for **Nearby devices** when you select a robot, tap **Allow** to connect directly over Wi-Fi. If you decline, the app still tries to connect.
-
-If the connection times out and your phone and Reachy are on the same Wi-Fi, tap **Allow Nearby devices** to grant access and retry. If the screen instead directs you to Settings, go to **Settings › Apps › Reachy Mini › Permissions › Nearby devices**, allow access, then return to the app and select Reachy again.
-
-![Connection timeout with the Allow Nearby devices button](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/mobile_app/android17-nearby-retry.png)
-![Connection timeout with Android Settings instructions](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/mobile_app/android17-nearby-settings.png)
-
 ## 3. Set up a new Reachy (Wireless)
 
 With no robot online yet, the app shows **Meet Your First Reachy Mini**. Otherwise, the button is at the bottom of **Your Reachies**.
