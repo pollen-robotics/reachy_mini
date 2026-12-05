@@ -295,6 +295,13 @@ Without a phone, see the [Reachy Mini Wireless guide](./platforms/reachy_mini/ge
 </details>
 
 <details>
+<summary><strong>The Android app can’t connect to Reachy on the same Wi-Fi</strong></summary>
+
+On Android 17, if you denied **Nearby devices** access, go to **Settings › Apps › Reachy Mini › Permissions › Nearby devices**, tap **Allow**, then return to the app and try again.
+
+</details>
+
+<details>
 <summary><strong>How do I reset the Wi-Fi hotspot?</strong></summary>
 
 If you need to reset the robot's Wi-Fi hotspot (for example, if you can't connect or want to change the network), the easiest way is the mobile app's [Bluetooth tools](./platforms/mobile_app/bluetooth_tools.md): **Switch to hotspot mode**, or **Forget all Wi-Fi networks** to make the robot drop every saved network.
