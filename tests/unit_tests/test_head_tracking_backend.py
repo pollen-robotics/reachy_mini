@@ -38,6 +38,7 @@ class DummyTracker:
         self.started = False
         self.stopped = False
         self.active_calls: list[bool] = []
+        self.published_times: list[float | None] = []
         self.published_poses: list[np.ndarray] = []
         self.target = target
 
@@ -49,9 +50,12 @@ class DummyTracker:
         """Record pause/resume toggles."""
         self.active_calls.append(active)
 
-    def publish_head_pose(self, rotation: np.ndarray) -> None:
+    def publish_head_pose(
+        self, rotation: np.ndarray, timestamp: float | None = None
+    ) -> None:
         """Record the head orientation shared with the detector."""
         self.published_poses.append(np.array(rotation))
+        self.published_times.append(timestamp)
 
     def latest(self) -> TrackingTarget | None:
         """Report the canned target."""
@@ -351,3 +355,63 @@ def test_tracking_aim_pitches_down_by_the_trim() -> None:
     assert abs(roll) < 1e-9
     assert abs(pitch - np.radians(15.0)) < 1e-9
     assert abs(yaw - 0.2) < 1e-9
+
+
+def test_enable_head_tracking_hands_frame_capture_times_to_the_tracker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tracker is built with the media server's capture-time lookup."""
+    import reachy_mini.daemon.backend.abstract as abstract
+
+    built: list[object] = []
+
+    class SpyTracker(DummyTracker):
+        def __init__(self, frame_timestamp_lookup: object = None) -> None:
+            super().__init__()
+            built.append(frame_timestamp_lookup)
+
+    def lookup(offset: int) -> float | None:
+        return None
+
+    monkeypatch.setattr(abstract, "FaceTracker", SpyTracker)
+    backend = _make_backend()
+    backend._media_server = SimpleNamespace(
+        camera_specs=object(), pop_camera_frame_timestamp=lookup
+    )
+
+    assert backend.enable_head_tracking(weight=1.0) is True
+    assert built == [lookup]
+    backend.disable_head_tracking()
+
+
+def test_step_head_tracking_publishes_when_the_pose_was_measured() -> None:
+    """The published pose carries the time its joints were read, if known."""
+    backend = _make_backend()
+    backend._tracking_enabled = True
+    tracker = DummyTracker()
+    backend._tracker = tracker
+
+    backend.step_head_tracking()
+    backend._present_head_pose_time = 123.25
+    backend.step_head_tracking()
+
+    assert tracker.published_times == [None, 123.25]
+
+
+def test_paused_tracking_keeps_publishing_the_head_pose() -> None:
+    """While paused (weight 0) the pose is still shared, but nothing is servoed.
+
+    Frames captured during a pause reach the detector just after resuming; they
+    need the head orientation of that moment, or they are dropped and the head
+    first heads for the old target, then corrects (two separate movements).
+    """
+    backend = _make_backend()
+    backend._tracking_enabled = True
+    backend._tracking_requested_weight = 0.0
+    tracker = DummyTracker(target=_detected_target(yaw=0.3))
+    backend._tracker = tracker
+
+    backend.step_head_tracking()
+
+    assert len(tracker.published_poses) == 1
+    assert backend._tracking_target_rpy is None

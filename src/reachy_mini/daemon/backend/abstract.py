@@ -250,6 +250,9 @@ class Backend:
         self._tracking_aim_rpy: tuple[float, float, float] | None = None
         self._tracking_target_rpy: tuple[float, float, float] | None = None
         self._tracking_seq = 0
+        # time.monotonic() at which the joints behind current_head_pose were
+        # read, when the backend knows it (None: treat the pose as read now).
+        self._present_head_pose_time: float | None = None
         self._last_face_seen: float | None = None
         self._tracker: FaceTracker | None = None
         self._tracking_lock = threading.Lock()
@@ -577,7 +580,9 @@ class Backend:
                 return False
             if self._tracking_requested_weight > 0.0:
                 if self._tracker is None:
-                    self._tracker = FaceTracker()
+                    self._tracker = FaceTracker(
+                        self._media_server.pop_camera_frame_timestamp
+                    )
                 self._tracker.start(self._media_server.camera_specs)
                 self._tracker.set_active(True)
             else:
@@ -629,13 +634,21 @@ class Backend:
         client.
         """
         with self._tracking_lock:
-            if not self._tracking_enabled or self._tracking_requested_weight <= 0.0:
+            if not self._tracking_enabled:
+                return
+            if self._tracker is not None:
+                # Share the current head orientation so the detector can turn
+                # a face pixel into an absolute orientation. Also while paused
+                # (weight 0): the first frames after resuming were captured
+                # during the pause and need the orientation at that time.
+                self._tracker.publish_head_pose(
+                    self.get_current_head_pose()[:3, :3],
+                    self._present_head_pose_time,
+                )
+            if self._tracking_requested_weight <= 0.0:
                 return
             now = time.monotonic()
             if self._tracker is not None:
-                # Share the current head orientation so the detector can turn
-                # a face pixel into an absolute orientation.
-                self._tracker.publish_head_pose(self.get_current_head_pose()[:3, :3])
                 target = self._tracker.latest()
                 if target is not None and target.seq != self._tracking_seq:
                     self._tracking_seq = target.seq

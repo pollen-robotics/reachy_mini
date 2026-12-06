@@ -23,6 +23,20 @@ servos toward it with a small bounded step per control tick. Re-applying a
 stale absolute target converges toward it and stops; this is what makes the
 no-timestamp design safe (a stale *delta* would instead be integrated over and
 over and overshoot).
+
+The head orientation used for a frame must be the one at the frame's
+*capture* time. A frame reaches the detector roughly a hundred milliseconds
+after capture; while the head swings, pairing it with the orientation at
+arrival puts every target past the face and the head overshoots. When the
+daemon's camera pipeline provides capture times (keyed by the buffer offset,
+which survives the IPC socket while the PTS does not), the tracker keeps a
+short time-stamped history of the orientations the daemon publishes each
+control tick (stamped with the time the joints were read) and interpolates
+the one at capture time. The lookup happens after inference, when the history
+is sure to cover the capture instant. Once capture times have worked, a frame
+without one is skipped rather than paired with a later orientation; until
+then (a platform whose IPC does not carry them) the detector keeps using the
+orientation at arrival and logs a warning.
 """
 
 import logging
@@ -31,7 +45,9 @@ import os
 import platform
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
+from typing import Callable
 
 import gi
 import numpy as np
@@ -64,6 +80,19 @@ _DETECTION_FPS = 10
 _TARGET_SLOTS = 14
 # Head-pose mailbox layout (daemon -> detector): [valid, R00 .. R22]
 _POSE_SLOTS = 10
+
+# How much head-orientation history the tracker keeps to look up the
+# orientation at a frame's capture time. Frames arrive ~0.1-0.2 s after
+# capture; older frames are skipped.
+_POSE_HISTORY_S = 1.0
+# A capture time just outside the history (the first frame after enabling)
+# may use the nearest entry if it is within this margin.
+_POSE_HISTORY_EDGE_S = 0.05
+# Never interpolate between two entries further apart than this (a tracking
+# pause, a stalled control loop): the head may have moved anywhere in between.
+_POSE_HISTORY_MAX_GAP_S = 0.1
+# Warn once when this many consecutive frames lack a capture-time orientation.
+_UNTIMED_FRAMES_WARNING = 30
 
 
 class _RateGate:
@@ -205,6 +234,79 @@ class _Mailbox:
         self._values[index] = float(value)
 
 
+class _PoseHistory:
+    """Time-stamped head orientations published by the daemon, newest last.
+
+    Thread-safe: the daemon appends from the control loop, the detector looks
+    up from its own thread. Interpolation between two neighbouring control
+    ticks (20 ms, at most a couple of degrees apart) is an element-wise blend
+    projected back onto a rotation, so no rotation library is needed. Two
+    entries further apart than ``max_gap_s`` are never blended.
+    """
+
+    def __init__(
+        self,
+        horizon_s: float = _POSE_HISTORY_S,
+        edge_s: float = _POSE_HISTORY_EDGE_S,
+        max_gap_s: float = _POSE_HISTORY_MAX_GAP_S,
+    ) -> None:
+        self._horizon_s = float(horizon_s)
+        self._edge_s = float(edge_s)
+        self._max_gap_s = float(max_gap_s)
+        self._entries: deque[tuple[float, NDArray[np.float64]]] = deque()
+        self._lock = threading.Lock()
+
+    def append(self, timestamp: float, rotation: NDArray[np.float64]) -> None:
+        """Record the orientation (3x3) measured at ``timestamp`` (monotonic s)."""
+        entry = (float(timestamp), np.array(rotation, dtype=np.float64).reshape(3, 3))
+        with self._lock:
+            if self._entries and entry[0] <= self._entries[-1][0]:
+                # The same reading again, or one older than the newest entry
+                # (a tick whose read time was unknown and stamped "now"):
+                # keep the history sorted and strictly increasing.
+                return
+            self._entries.append(entry)
+            oldest = entry[0] - self._horizon_s
+            while len(self._entries) > 1 and self._entries[1][0] < oldest:
+                self._entries.popleft()
+
+    def clear(self) -> None:
+        """Forget every recorded orientation."""
+        with self._lock:
+            self._entries.clear()
+
+    def at(self, timestamp: float) -> NDArray[np.float64] | None:
+        """Return the orientation at ``timestamp``, or None outside the history."""
+        with self._lock:
+            entries = list(self._entries)
+        if not entries:
+            return None
+        first_ts, first_rot = entries[0]
+        last_ts, last_rot = entries[-1]
+        if timestamp <= first_ts:
+            return first_rot.copy() if first_ts - timestamp <= self._edge_s else None
+        if timestamp >= last_ts:
+            return last_rot.copy() if timestamp - last_ts <= self._edge_s else None
+        for (t0, r0), (t1, r1) in zip(entries, entries[1:]):
+            if timestamp <= t1:
+                if t1 - t0 > self._max_gap_s:
+                    # Across a gap only a close neighbour is trustworthy.
+                    if timestamp - t0 <= self._edge_s:
+                        return r0.copy()
+                    if t1 - timestamp <= self._edge_s:
+                        return r1.copy()
+                    return None
+                alpha = (timestamp - t0) / (t1 - t0) if t1 > t0 else 1.0
+                blend = (1.0 - alpha) * r0 + alpha * r1
+                u, _, vt = np.linalg.svd(blend)
+                rotation = u @ vt
+                if np.linalg.det(rotation) < 0.0:
+                    u[:, -1] *= -1.0
+                    rotation = u @ vt
+                return np.asarray(rotation, dtype=np.float64)
+        return None
+
+
 class _DetectionWorker:
     """Detector-side pipeline, detection, selection, and target publication."""
 
@@ -215,8 +317,16 @@ class _DetectionWorker:
         pose_mailbox: _Mailbox,
         active: threading.Event,
         stop: threading.Event,
+        pose_history: _PoseHistory | None = None,
+        frame_timestamp_lookup: Callable[[int], float | None] | None = None,
     ) -> None:
-        """Wire the worker to its camera specs, mailboxes, and control events."""
+        """Wire the worker to its camera specs, mailboxes, and control events.
+
+        With ``frame_timestamp_lookup`` (buffer offset -> capture time, in
+        ``time.monotonic()`` seconds) and ``pose_history``, each frame is
+        paired with the head orientation at its capture time; without them,
+        with the latest published orientation.
+        """
         self._camera_specs = camera_specs
         self._target_mailbox = target_mailbox
         self._pose_mailbox = pose_mailbox
@@ -224,6 +334,80 @@ class _DetectionWorker:
         self._stop = stop
         self._selector = Tracker()
         self._seq = 0
+        self._pose_history = pose_history
+        self._frame_timestamp_lookup = frame_timestamp_lookup
+        self._untimed_frames = 0
+        self._capture_times_seen = False
+
+    def _frame_capture_time(self, buffer: Gst.Buffer) -> float | None:
+        """Return the frame's capture time (``time.monotonic()``), or None."""
+        if self._frame_timestamp_lookup is None or self._pose_history is None:
+            return None
+        offset = int(buffer.offset)
+        if offset == int(Gst.BUFFER_OFFSET_NONE):
+            return None
+        captured = self._frame_timestamp_lookup(offset)
+        if captured is None or captured > time.monotonic():
+            return None
+        return captured
+
+    def _capture_time_head_pose(self, captured: float) -> NDArray[np.float64] | None:
+        """Return the head pose at ``captured``, or None if not in the history."""
+        assert self._pose_history is not None
+        rotation = self._pose_history.at(captured)
+        if rotation is None:
+            return None
+        pose = np.eye(4, dtype=np.float64)
+        pose[:3, :3] = rotation
+        return pose
+
+    def _frame_head_pose(
+        self,
+        captured: float | None,
+        arrival_pose: NDArray[np.float64] | None,
+    ) -> tuple[bool, NDArray[np.float64] | None]:
+        """Choose the head pose to project a frame from: ``(use, pose)``.
+
+        The pose at ``captured`` when the history has it. Otherwise the frame
+        is skipped once capture times have worked, or projected from
+        ``arrival_pose`` (the pose when the frame arrived) before that or
+        when no capture times are configured.
+        """
+        if self._frame_timestamp_lookup is None or self._pose_history is None:
+            return True, arrival_pose
+        if captured is not None:
+            pose = self._capture_time_head_pose(captured)
+            if pose is not None:
+                self._untimed_frames = 0
+                self._capture_times_seen = True
+                return True, pose
+        if self._skip_untimed_frame():
+            return False, None
+        return True, arrival_pose
+
+    def _skip_untimed_frame(self) -> bool:
+        """Count a frame without a capture-time pose; whether to skip it.
+
+        Once capture times have worked, such a frame is skipped: pairing it
+        with a later pose is what causes overshoot. Before that (capture
+        times configured but never received), the frame falls back to the
+        pose at arrival, as without capture times.
+        """
+        self._untimed_frames += 1
+        if self._untimed_frames == _UNTIMED_FRAMES_WARNING:
+            if self._capture_times_seen:
+                logger.warning(
+                    "Face tracking: %d consecutive frames without a capture-time "
+                    "head pose; they are skipped.",
+                    self._untimed_frames,
+                )
+            else:
+                logger.warning(
+                    "Face tracking: camera frames carry no capture time; using "
+                    "the head pose at arrival, which can overshoot while the "
+                    "head moves."
+                )
+        return self._capture_times_seen
 
     def _current_head_pose(self) -> NDArray[np.float64] | None:
         """Rebuild the daemon's last published head pose, or None if none yet."""
@@ -412,6 +596,13 @@ class _DetectionWorker:
                 frame_width = structure.get_value("width")
                 frame_height = structure.get_value("height")
                 buf = sample.get_buffer()
+                captured = self._frame_capture_time(buf)
+                if captured is None and self._capture_times_seen:
+                    # Will be skipped anyway: spare the copy and the inference.
+                    self._skip_untimed_frame()
+                    continue
+                # Fallback pose: sampled now, not after the ~35 ms inference.
+                arrival_pose = self._current_head_pose()
                 frame = np.frombuffer(
                     buf.extract_dup(0, buf.get_size()), dtype=np.uint8
                 ).reshape((frame_height, frame_width, 3))
@@ -419,10 +610,14 @@ class _DetectionWorker:
                     camera_matrix = intrinsics_for_size(
                         self._camera_specs.K, crop_scale, (frame_width, frame_height)
                     )
-                # Sample the head pose now, not after the ~35 ms inference.
-                head_pose = self._current_head_pose()
+                faces = detector.detect(frame)
+                # Looked up after inference: by now the history covers the
+                # capture instant.
+                use, head_pose = self._frame_head_pose(captured, arrival_pose)
+                if not use:
+                    continue
                 self._process_detections(
-                    detector.detect(frame),
+                    faces,
                     frame_width,
                     frame_height,
                     camera_matrix,
@@ -441,12 +636,22 @@ def _worker_entry(
     pose_mailbox: _Mailbox,
     active: threading.Event,
     stop: threading.Event,
+    pose_history: _PoseHistory | None = None,
+    frame_timestamp_lookup: Callable[[int], float | None] | None = None,
 ) -> None:
     """Run the detection worker; entry point of the detector thread."""
     if platform.system() == "Linux":
         # Per-thread nice so the detector yields CPU to the control loop.
         os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
-    _DetectionWorker(camera_specs, target_mailbox, pose_mailbox, active, stop).run()
+    _DetectionWorker(
+        camera_specs,
+        target_mailbox,
+        pose_mailbox,
+        active,
+        stop,
+        pose_history,
+        frame_timestamp_lookup,
+    ).run()
 
 
 class FaceTracker:
@@ -455,11 +660,22 @@ class FaceTracker:
     # How long stop() waits for the detector thread before giving up on it.
     STOP_JOIN_TIMEOUT_S = 2.0
 
-    def __init__(self) -> None:
-        """Initialize the tracker; no thread is started until ``start``."""
+    def __init__(
+        self,
+        frame_timestamp_lookup: Callable[[int], float | None] | None = None,
+    ) -> None:
+        """Initialize the tracker; no thread is started until ``start``.
+
+        ``frame_timestamp_lookup`` maps a camera buffer offset to the frame's
+        capture time (``time.monotonic()`` seconds), consuming it. When given,
+        each frame is projected from the head orientation at capture time and
+        frames without one are skipped.
+        """
         self._thread: threading.Thread | None = None
         self._target_mailbox = _Mailbox(_TARGET_SLOTS)
         self._pose_mailbox = _Mailbox(_POSE_SLOTS)
+        self._frame_timestamp_lookup = frame_timestamp_lookup
+        self._pose_history = _PoseHistory()
         self._active = threading.Event()
         self._stop = threading.Event()
 
@@ -475,6 +691,7 @@ class FaceTracker:
         with self._pose_mailbox.get_lock():
             for i in range(_POSE_SLOTS):
                 self._pose_mailbox[i] = 0.0
+        self._pose_history.clear()
         self._thread = threading.Thread(
             target=_worker_entry,
             args=(
@@ -483,6 +700,8 @@ class FaceTracker:
                 self._pose_mailbox,
                 self._active,
                 self._stop,
+                self._pose_history,
+                self._frame_timestamp_lookup,
             ),
             daemon=True,
             name="face-tracker",
@@ -496,9 +715,18 @@ class FaceTracker:
         else:
             self._active.clear()
 
-    def publish_head_pose(self, rotation: NDArray[np.float64]) -> None:
-        """Share the daemon's current head orientation (3x3) with the detector."""
+    def publish_head_pose(
+        self, rotation: NDArray[np.float64], timestamp: float | None = None
+    ) -> None:
+        """Share the daemon's head orientation (3x3), measured at ``timestamp``.
+
+        ``timestamp`` defaults to now (``time.monotonic()``). It is recorded in
+        the history used to look up the orientation at a frame's capture time.
+        """
         flat = np.asarray(rotation, dtype=np.float64).reshape(-1)
+        self._pose_history.append(
+            time.monotonic() if timestamp is None else timestamp, rotation
+        )
         with self._pose_mailbox.get_lock():
             self._pose_mailbox[0] = 1.0
             for i, value in enumerate(flat):
