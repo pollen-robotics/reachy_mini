@@ -4662,7 +4662,8 @@
           "hf_space",
           "dashboard_selection",
           "local",
-          "installed"
+          "installed",
+          "js_bundle"
         ],
         "title": "SourceKind",
         "description": "Kinds of app source."

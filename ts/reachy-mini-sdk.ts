@@ -63,6 +63,12 @@
  */
 
 export { ReachyMini } from './lib/reachy-mini.js';
+export { startRobotApp } from './lib/robot-app-client.js';
+export type {
+    RobotAppHandle,
+    RobotAppSnapshot,
+    StartRobotAppOptions,
+} from './lib/robot-app-client.js';
 export { degToRad, radToDeg, rpyToMatrix, matrixToRpy } from './lib/math.js';
 /** Fleet-watching SSE listener (roles=["listener"], no peer slot).
  *  For pickers/scan screens that must NOT claim the token's 1:1

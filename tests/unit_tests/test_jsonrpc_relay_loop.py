@@ -30,6 +30,9 @@ class _Backend:
         """Record the handler the daemon wires into the DataChannel."""
         self.handler = handler
 
+    def add_peer_disconnect_listener(self, _listener: Any) -> None:
+        """Ignore peer disconnects; no session-lifetime app here."""
+
 
 def _app_manager() -> SimpleNamespace:
     """Build an AppManager with nothing running, so `apps.status` answers `idle`."""

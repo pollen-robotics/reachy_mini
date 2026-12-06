@@ -116,6 +116,8 @@ class FakeAppManager:
         # event, not an asyncio one bound to the test's loop.
         self.update_gate: threading.Event | None = None
         self.update_error: str | None = None
+        # No JS app installed.
+        self.js_installed = SimpleNamespace(get=lambda name: None)
 
     def is_app_running(self) -> bool:
         return self.current_app is not None
@@ -130,7 +132,7 @@ class FakeAppManager:
             status=SimpleNamespace(
                 state="running",
                 error=None,
-                info=SimpleNamespace(name=name, description="", url=None),
+                info=SimpleNamespace(name=name, description="", url=None, extra={}),
             )
         )
         return self.current_app.status
@@ -424,6 +426,9 @@ async def test_apps_list_installed_is_trimmed() -> None:
             "private": False,
             "custom_app_url": "http://0.0.0.0:7860/",
             "custom_app_lan_url": None,
+            "kind": "python",
+            "robot": None,
+            "sha256": None,
         }
     ]
 
@@ -525,7 +530,7 @@ async def test_apps_install_space_runs_a_job_and_streams_progress(
             name="conv", source_kind=jsonrpc_relay.SourceKind.HF_SPACE
         )
 
-    monkeypatch.setattr(jsonrpc_relay, "get_python_app_info", fake_resolve)
+    monkeypatch.setattr(jsonrpc_relay, "get_installable_app_info", fake_resolve)
     events: list[dict[str, Any]] = []
     relay = JsonRpcRelay(
         FakeManagerWithInstalled(), broadcast=lambda s: events.append(json.loads(s))
@@ -680,7 +685,7 @@ async def _race_crashed_app_clear_with_install(
     apps.install_new_app = slow_install  # type: ignore[method-assign]
     apps.remove_app = slow_job  # type: ignore[method-assign]
     apps.update_app = slow_job  # type: ignore[method-assign]
-    monkeypatch.setattr(jsonrpc_relay, "get_python_app_info", resolve)
+    monkeypatch.setattr(jsonrpc_relay, "get_installable_app_info", resolve)
     monkeypatch.setattr(
         jsonrpc_relay.startup_app_config, "get_startup_app", lambda: None
     )
@@ -733,7 +738,7 @@ async def test_install_space_refuses_a_running_app(
             name="conv", source_kind=jsonrpc_relay.SourceKind.HF_SPACE
         )
 
-    monkeypatch.setattr(jsonrpc_relay, "get_python_app_info", resolve)
+    monkeypatch.setattr(jsonrpc_relay, "get_installable_app_info", resolve)
     apps = FakeManagerWithInstalled()
     relay = JsonRpcRelay(apps, broadcast=lambda _: None)
     await _call(relay, "apps.start", {"name": "conv"})

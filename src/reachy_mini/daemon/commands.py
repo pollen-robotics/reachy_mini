@@ -92,6 +92,9 @@ from reachy_mini.io.protocol import (
     command_adapter,
 )
 
+# ``handler(raw_message, reply, peer_id)``: the daemon's JSON-RPC app relay.
+JsonRpcHandler = Callable[[str, Callable[[dict[str, Any]], None], Optional[str]], None]
+
 
 class CommandServer:
     """Typed command processing on top of a ``Backend``."""
@@ -124,10 +127,12 @@ class CommandServer:
         self._send_message_to_webrtc: Optional[Callable[[Optional[str], str], None]] = (
             None
         )
-        # DataChannel frames with "jsonrpc": "2.0" go here (the app relay).
-        self._jsonrpc_handler: Optional[
-            Callable[[str, Callable[[dict[str, Any]], None]], None]
-        ] = None
+        # DataChannel frames with "jsonrpc": "2.0" go here (the app relay),
+        # with the sending peer's id.
+        self._jsonrpc_handler: Optional[JsonRpcHandler] = None
+        # Called with a peer id when that WebRTC peer goes away, on the media
+        # server's thread (listeners hop to their own loop).
+        self._peer_disconnect_listeners: list[Callable[[str], None]] = []
         # Set by WSServer.start(); WebRTC broadcasts use _send_message_to_webrtc.
         self._ws_broadcast_callback: Optional[Callable[[str], None]] = None
         # Further broadcast receivers, e.g. robot-side app links
@@ -1079,6 +1084,8 @@ class CommandServer:
         """
         from reachy_mini.daemon.telemetry import telemetry
 
+        for listener in self._peer_disconnect_listeners:
+            listener(peer_id)
         loop = self._log_loop
         if loop is None:
             telemetry.peer_closed(peer_id)
@@ -1577,11 +1584,16 @@ class CommandServer:
         if hasattr(media_server, "set_pose_provider"):
             media_server.set_pose_provider(self.backend.build_state_json)
 
-    def set_jsonrpc_handler(
-        self, handler: Callable[[str, Callable[[dict[str, Any]], None]], None]
-    ) -> None:
+    def set_jsonrpc_handler(self, handler: JsonRpcHandler) -> None:
         """Wire the JSON-RPC control handler (the daemon app relay)."""
         self._jsonrpc_handler = handler
+
+    def add_peer_disconnect_listener(self, listener: Callable[[str], None]) -> None:
+        """Call ``listener(peer_id)`` whenever a WebRTC peer goes away.
+
+        It runs on the media server's thread: hop to your own loop.
+        """
+        self._peer_disconnect_listeners.append(listener)
 
     def _handle_webrtc_message(self, peer_id: str, message: str) -> None:
         # A new command means a new owner: cancel any pending idle reset.
@@ -1596,7 +1608,7 @@ class CommandServer:
             obj = None
 
         if self._jsonrpc_handler is not None and looks_like_jsonrpc(obj):
-            self._jsonrpc_handler(message, send)
+            self._jsonrpc_handler(message, send, peer_id)
             return
 
         try:
