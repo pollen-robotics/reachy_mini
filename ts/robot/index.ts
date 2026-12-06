@@ -19,6 +19,9 @@
  */
 
 import type { ReachyMiniInstance } from '../lib/types.js';
+import type { RobotMedia } from './media.js';
+
+export type { AudioFormat, CameraFrame, FrameOptions, RobotMedia } from './media.js';
 
 /** One iteration of a {@link RobotContext.every} loop. */
 export interface TickInfo {
@@ -36,6 +39,11 @@ export interface TickInfo {
 export interface RobotContext<S extends object = Record<string, unknown>> {
     /** The robot, through the same SDK a browser uses. */
     readonly reachy: ReachyMiniInstance;
+    /**
+     * The robot's camera, microphone and speaker, as a Python app on the
+     * robot has them. Camera and microphone need the manifest to declare them.
+     */
+    readonly media: RobotMedia;
     readonly appName: string;
     /** Aborted when the app stops: pass it to anything long-running. */
     readonly signal: AbortSignal;

@@ -17,6 +17,7 @@
 import { ReachyMini } from '../lib/reachy-mini.js';
 import type { ReachyMiniInstance } from '../lib/types.js';
 import type { RobotAppDefinition, RobotContext, RobotMethod, TickInfo } from './index.js';
+import { RobotMediaLink } from './media.js';
 
 /** Bumped when the runtime ↔ client contract changes. */
 export const ROBOT_RUNTIME_PROTOCOL = 1;
@@ -66,6 +67,7 @@ export class RobotRuntime<S extends object> {
     private logBudget = LOG_NOTIFY_PER_S;
     private logBudgetAt = Date.now();
     readonly reachy: ReachyMiniInstance;
+    readonly media: RobotMediaLink;
     readonly ctx: RobotContext<S>;
 
     constructor(
@@ -74,9 +76,11 @@ export class RobotRuntime<S extends object> {
     ) {
         this.state = { ...(def.state ?? ({} as S)) };
         this.reachy = new ReachyMini({ appName: config.appName }) as unknown as ReachyMiniInstance;
+        this.media = new RobotMediaLink(config.linkUrl);
         const self = this;
         this.ctx = {
             reachy: this.reachy,
+            media: this.media,
             appName: config.appName,
             signal: this.abort.signal,
             get state() {
@@ -117,6 +121,7 @@ export class RobotRuntime<S extends object> {
         }
         for (const ws of this.sockets) ws.close();
         await this.server?.shutdown();
+        this.media.close();
         this.reachy.disconnect();
     }
 

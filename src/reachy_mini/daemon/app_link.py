@@ -16,6 +16,10 @@ Every connection must present a token the app manager minted for the app it
 launched (``?token=...``), and every command is checked against
 :data:`APP_LINK_ALLOWED_COMMANDS`: robot code gets what a remote client gets,
 minus the daemon administration commands.
+
+A browser gets camera and audio as WebRTC tracks; robot code gets them on a
+second path of the same server, ``/media`` (see :class:`_MediaLink` and
+:mod:`reachy_mini.daemon.app_media`), within what its manifest declares.
 """
 
 from __future__ import annotations
@@ -24,17 +28,30 @@ import asyncio
 import json
 import logging
 import secrets
+import struct
 import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
 from urllib.parse import parse_qs, urlparse
 
 from websockets.asyncio.server import Server, ServerConnection, serve
 
+from reachy_mini.daemon.app_media import (
+    FRAME_FORMATS,
+    MediaSource,
+    MediaUnavailable,
+    SpeechOffsets,
+)
 from reachy_mini.io.jsonrpc import looks_like_jsonrpc, make_error
-from reachy_mini.io.protocol import PoseFrame, command_adapter
+from reachy_mini.io.protocol import PoseFrame, SetSpeechOffsetsCmd, command_adapter
 
 if TYPE_CHECKING:
     from reachy_mini.daemon.commands import CommandServer
+
+# Builds the robot's media for one module (see app_media.LocalMedia); takes
+# where its head-wobble offsets go.
+MediaFactory = Callable[[Callable[[SpeechOffsets], None]], MediaSource]
 
 # Commands robot-side app code may send. Anything else is refused, so a command
 # added to the protocol later stays off-limits to apps until someone decides
@@ -122,6 +139,40 @@ POSE_PUSH_HZ = 50.0
 # Pose frames are dropped (not queued) while this many frames wait to be sent:
 # a stale pose is worthless, a reply is not.
 _MAX_QUEUED_BEFORE_POSE_DROP = 32
+# Mic chunks are dropped while this many messages wait: a module that stalls
+# loses audio, it does not grow the daemon's memory.
+_MAX_QUEUED_BEFORE_MIC_DROP = 64
+
+# What each media request needs the manifest to grant ("media").
+_MEDIA_GRANT = {"frame": "camera", "mic": "microphone"}
+
+
+@dataclass(frozen=True)
+class AppGrant:
+    """What the app a token was minted for may use, from its manifest."""
+
+    app_name: str
+    datasets: frozenset[str] = frozenset()
+    media: frozenset[str] = frozenset()
+
+
+def pack_media(header: dict[str, Any], payload: bytes = b"") -> bytes:
+    """Frame a binary media message: u32 LE header length, JSON header, payload."""
+    head = json.dumps(header).encode()
+    return struct.pack("<I", len(head)) + head + payload
+
+
+def unpack_media(message: bytes) -> tuple[dict[str, Any], bytes]:
+    """Split a binary media message; raise ``ValueError`` if malformed."""
+    if len(message) < 4:
+        raise ValueError("media message too short")
+    (size,) = struct.unpack_from("<I", message)
+    if 4 + size > len(message):
+        raise ValueError("media header overruns the message")
+    header = json.loads(message[4 : 4 + size])
+    if not isinstance(header, dict):
+        raise ValueError("media header must be a JSON object")
+    return header, message[4 + size :]
 
 
 class AppLinkServer:
@@ -131,6 +182,7 @@ class AppLinkServer:
         self,
         get_commands: Callable[[], Optional["CommandServer"]],
         logger: Optional[logging.Logger] = None,
+        media: Optional[MediaFactory] = None,
     ) -> None:
         """Create the server (not started).
 
@@ -138,15 +190,17 @@ class AppLinkServer:
             get_commands: returns the live command server, or ``None`` while
                 the daemon is stopped (commands are then refused).
             logger: optional logger.
+            media: builds the robot's media for a module; None when the daemon
+                runs without media (media requests are then refused).
 
         """
         self._get_commands = get_commands
         self.logger = logger or logging.getLogger("reachy_mini.app_link")
+        self._media = media
         self._server: Optional[Server] = None
         self._port: Optional[int] = None
-        # token -> (app name, datasets its manifest declares)
-        self._tokens: dict[str, tuple[str, frozenset[str]]] = {}
-        self._links: set[_Link] = set()
+        self._tokens: dict[str, AppGrant] = {}
+        self._links: set[_Link | _MediaLink] = set()
 
     @property
     def url(self) -> str:
@@ -180,14 +234,20 @@ class AppLinkServer:
             server.close()
             await server.wait_closed()
 
-    def issue_token(self, app_name: str, datasets: Iterable[str] = ()) -> str:
+    def issue_token(
+        self,
+        app_name: str,
+        datasets: Iterable[str] = (),
+        media: Iterable[str] = (),
+    ) -> str:
         """Mint a token that lets the named app open links.
 
         ``datasets``: the recorded-move datasets its manifest declares, which
-        it may play or preload besides the robot's default ones.
+        it may play or preload besides the robot's default ones. ``media``:
+        what of the camera and microphone it declares.
         """
         token = secrets.token_urlsafe(24)
-        self._tokens[token] = (app_name, frozenset(datasets))
+        self._tokens[token] = AppGrant(app_name, frozenset(datasets), frozenset(media))
         return token
 
     def revoke_token(self, token: str) -> None:
@@ -200,22 +260,29 @@ class AppLinkServer:
     # -- connection handling ----------------------------------------------
 
     async def _handle(self, ws: ServerConnection) -> None:
-        path = ws.request.path if ws.request is not None else ""
-        token = (parse_qs(urlparse(path).query).get("token") or [""])[0]
+        url = urlparse(ws.request.path if ws.request is not None else "")
+        token = (parse_qs(url.query).get("token") or [""])[0]
         grant = self._tokens.get(token)
         if grant is None:
             await ws.close(code=1008, reason="invalid token")
             return
-        app_name, datasets = grant
 
-        link = _Link(self, ws, token, app_name, datasets)
+        link: _Link | _MediaLink
+        if url.path == "/media":
+            if any(isinstance(x, _MediaLink) and x.token == token for x in self._links):
+                # Each would open its own audio pipeline.
+                await ws.close(code=1008, reason="media link already open")
+                return
+            link = _MediaLink(self, ws, token, grant)
+        else:
+            link = _Link(self, ws, token, grant.app_name, grant.datasets)
         self._links.add(link)
-        self.logger.info("App %s linked", app_name)
+        self.logger.info("App %s linked (%s)", grant.app_name, url.path or "/")
         try:
             await link.run()
         finally:
             self._links.discard(link)
-            self.logger.info("App %s unlinked", app_name)
+            self.logger.info("App %s unlinked (%s)", grant.app_name, url.path or "/")
 
 
 class _Link:
@@ -379,3 +446,199 @@ class _Link:
                 next_t = time.monotonic()
                 delay = 0
             await asyncio.sleep(delay)
+
+
+class _MediaLink:
+    """One robot-side app's media connection (``/media``).
+
+    Text requests carry an ``id`` and get a reply with it::
+
+        {"type": "frame", "id": 1, "width": 640, "format": "jpeg", "quality": 80}
+        {"type": "mic", "id": 2, "on": true}
+        {"type": "speaker_clear", "id": 3}
+        {"type": "wobble", "id": 4, "on": true}
+
+    Binary messages (see :func:`pack_media`) carry samples and frames: from the
+    app, ``{"type": "speaker"}`` + float32 samples; to it, ``{"type": "mic"}``
+    + float32 samples and ``{"type": "frame", "id": ...}`` + the frame. Audio is
+    interleaved at the rates and channels announced in the first message,
+    ``{"type": "hello", ...}``.
+    """
+
+    def __init__(
+        self, server: AppLinkServer, ws: ServerConnection, token: str, grant: AppGrant
+    ) -> None:
+        self.server = server
+        self.ws = ws
+        self.token = token
+        self.grant = grant
+        self.peer_id = f"app-media:{grant.app_name}:{id(self):x}"
+        self.loop = asyncio.get_running_loop()
+        self.outbox: asyncio.Queue[str | bytes] = asyncio.Queue()
+        self._source: Optional[MediaSource] = None
+        # Audio requests are served in order on one worker (speaker chunks
+        # and barge-in must not overtake each other); frames are served aside,
+        # on their own worker, so a slow camera never holds the audio back.
+        self._audio_worker = ThreadPoolExecutor(1, thread_name_prefix="app-audio")
+        self._camera_worker = ThreadPoolExecutor(1, thread_name_prefix="app-camera")
+        self._frame_tasks: set[asyncio.Task[None]] = set()
+
+    async def run(self) -> None:
+        writer = asyncio.create_task(self._write_loop())
+        try:
+            self._send(self._hello())
+            async for message in self.ws:
+                if isinstance(message, bytes):
+                    await self._on_binary(message)
+                else:
+                    await self._on_text(message)
+        except Exception as e:  # noqa: BLE001 - a dropped socket ends the link
+            self.server.logger.debug("media %s read ended: %s", self.peer_id, e)
+        finally:
+            writer.cancel()
+            for task in self._frame_tasks:
+                task.cancel()
+            source, self._source = self._source, None
+            if source is not None:
+                await self.loop.run_in_executor(self._audio_worker, source.close)
+            self._audio_worker.shutdown(wait=False)
+            self._camera_worker.shutdown(wait=False)
+
+    async def _write_loop(self) -> None:
+        while True:
+            await self.ws.send(await self.outbox.get())
+
+    def _send(self, payload: dict[str, Any] | bytes) -> None:
+        self.outbox.put_nowait(
+            payload if isinstance(payload, bytes) else json.dumps(payload)
+        )
+
+    def _hello(self) -> dict[str, Any]:
+        hello: dict[str, Any] = {"type": "hello", "grants": sorted(self.grant.media)}
+        try:
+            source = self._get_source()
+        except MediaUnavailable as e:
+            hello["error"] = str(e)
+            return hello
+        hello["mic"] = {"rate": source.mic_rate, "channels": source.mic_channels}
+        hello["speaker"] = {
+            "rate": source.speaker_rate,
+            "channels": source.speaker_channels,
+        }
+        return hello
+
+    def _get_source(self) -> MediaSource:
+        if self._source is None:
+            if self.server._media is None:
+                raise MediaUnavailable("the daemon runs without media")
+            self._source = self.server._media(self._on_speech_offsets)
+        return self._source
+
+    def _on_speech_offsets(self, offsets: SpeechOffsets) -> None:
+        # From the wobbler's thread; submit_command is thread-safe.
+        commands = self.server._get_commands()
+        if commands is not None:
+            commands.submit_command(
+                SetSpeechOffsetsCmd(offsets=list(offsets)),
+                lambda _: None,
+                self.peer_id,
+            )
+
+    def _on_mic(self, chunk: bytes) -> None:
+        # From the mic pump's thread.
+        def _put() -> None:
+            if self.outbox.qsize() < _MAX_QUEUED_BEFORE_MIC_DROP:
+                self.outbox.put_nowait(pack_media({"type": "mic"}, chunk))
+
+        try:
+            self.loop.call_soon_threadsafe(_put)
+        except RuntimeError:
+            pass  # loop closed: the link is going away anyway
+
+    async def _on_binary(self, message: bytes) -> None:
+        try:
+            header, payload = unpack_media(message)
+            if header.get("type") != "speaker":
+                raise ValueError(f"unknown media message {header.get('type')!r}")
+            source = self._get_source()
+            await self.loop.run_in_executor(self._audio_worker, source.play, payload)
+        except Exception as e:  # noqa: BLE001 - one bad chunk must not end the link
+            self._send({"type": "error", "error": f"speaker: {e}"})
+
+    async def _on_text(self, text: str) -> None:
+        try:
+            req = json.loads(text)
+        except ValueError:
+            self._send({"type": "error", "error": "invalid JSON"})
+            return
+        if not isinstance(req, dict):
+            self._send({"type": "error", "error": "a request is a JSON object"})
+            return
+        kind, req_id = req.get("type"), req.get("id")
+        grant = _MEDIA_GRANT.get(str(kind))
+        if grant is not None and grant not in self.grant.media:
+            self._send(
+                {
+                    "id": req_id,
+                    "error": f"{kind!r} needs the manifest to declare "
+                    f'"media": ["{grant}"]',
+                }
+            )
+            return
+        if kind == "frame":
+            task = asyncio.create_task(self._answer(kind, req))
+            self._frame_tasks.add(task)
+            task.add_done_callback(self._frame_tasks.discard)
+        else:
+            await self._answer(kind, req)
+
+    async def _answer(self, kind: Any, req: dict[str, Any]) -> None:
+        try:
+            result = await self._serve(kind, req)
+        except Exception as e:  # noqa: BLE001 - one failed request must not end the link
+            self._send({"id": req.get("id"), "error": str(e)})
+            return
+        if isinstance(result, bytes):
+            self._send(result)
+        else:
+            self._send({"id": req.get("id"), **result})
+
+    async def _serve(self, kind: Any, req: dict[str, Any]) -> dict[str, Any] | bytes:
+        source = self._get_source()
+        audio, camera = self._audio_worker, self._camera_worker
+        if kind == "frame":
+            width = req.get("width")
+            fmt = req.get("format", "jpeg")
+            quality = req.get("quality", 80)
+            if width is not None and (not isinstance(width, int) or width <= 0):
+                raise ValueError("width must be a positive integer")
+            if fmt not in FRAME_FORMATS:
+                raise ValueError(f"format must be one of {', '.join(FRAME_FORMATS)}")
+            if not isinstance(quality, int) or not 1 <= quality <= 100:
+                raise ValueError("quality must be an integer from 1 to 100")
+            frame = await self.loop.run_in_executor(
+                camera, source.frame, width, fmt, quality
+            )
+            header = {
+                "type": "frame",
+                "id": req.get("id"),
+                "width": frame.width,
+                "height": frame.height,
+                "format": frame.format,
+                "ts": time.time(),
+            }
+            return pack_media(header, frame.data)
+        if kind == "mic":
+            if req.get("on"):
+                await self.loop.run_in_executor(audio, source.start_mic, self._on_mic)
+            else:
+                await self.loop.run_in_executor(audio, source.stop_mic)
+            return {"ok": True}
+        if kind == "speaker_clear":
+            await self.loop.run_in_executor(audio, source.clear_speaker)
+            return {"ok": True}
+        if kind == "wobble":
+            on = bool(req.get("on"))
+            await self.loop.run_in_executor(audio, source.set_wobbling, on)
+            return {"ok": True}
+        raise ValueError(f"unknown media request {kind!r}")

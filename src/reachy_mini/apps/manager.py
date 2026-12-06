@@ -360,7 +360,7 @@ class AppManager:
             deno_dir = self.js_installed.data_dir(installed)
             location = js_runtime.storage_origin(installed.storage_key)
             link_port = await link.start()
-            token = link.issue_token(app_name, manifest.datasets)
+            token = link.issue_token(app_name, manifest.datasets, manifest.media)
             rpc_port = js_runtime.free_loopback_port()
             argv = js_runtime.build_command(
                 deno,

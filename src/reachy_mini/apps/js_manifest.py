@@ -14,6 +14,7 @@ Version 1::
         "lifetime": "session",
         "net": ["api.example.com"],
         "datasets": ["owner/my-moves"],
+        "media": ["camera", "microphone"],
         "heap_mb": 128
       }
     }
@@ -45,7 +46,10 @@ _ENTRY_RE = re.compile(r"^(?!/)(?!.*(?:^|/)\.\.(?:/|$))[A-Za-z0-9._/-]+\.m?js$")
 # A Hub dataset id, ``owner/name``.
 _DATASET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 
-_ROBOT_KEYS = {"entry", "lifetime", "net", "datasets", "heap_mb"}
+_ROBOT_KEYS = {"entry", "lifetime", "net", "datasets", "media", "heap_mb"}
+# What of the robot's media a module may use. The speaker needs no grant, as
+# for any client that plays a sound.
+MEDIA_KINDS = ("camera", "microphone")
 
 logger = logging.getLogger("reachy_mini.apps.js_manifest")
 
@@ -68,6 +72,8 @@ class RobotManifest:
     net: tuple[str, ...] = ()
     # Recorded-move datasets it may play, besides the robot's default ones.
     datasets: tuple[str, ...] = ()
+    # Of MEDIA_KINDS, what it may read.
+    media: tuple[str, ...] = ()
     heap_mb: int = DEFAULT_HEAP_MB
 
     def to_dict(self) -> dict[str, Any]:
@@ -79,6 +85,7 @@ class RobotManifest:
                 "lifetime": self.lifetime.value,
                 "net": list(self.net),
                 "datasets": list(self.datasets),
+                "media": list(self.media),
                 "heap_mb": self.heap_mb,
             },
         }
@@ -120,6 +127,14 @@ def parse_manifest(doc: object) -> RobotManifest:
     for dataset in datasets:
         if not _DATASET_RE.match(dataset):
             raise ValueError(f"invalid dataset {dataset!r} (expected 'owner/name')")
+    media = []
+    for kind in _str_list(robot, "media"):
+        if kind not in MEDIA_KINDS:
+            # A newer robot's kind of media: not granted here, like any
+            # permission this robot doesn't know.
+            logger.warning("Ignoring unknown media %r", kind)
+        elif kind not in media:
+            media.append(kind)
 
     heap_mb = robot.get("heap_mb", DEFAULT_HEAP_MB)
     if not isinstance(heap_mb, int) or isinstance(heap_mb, bool):
@@ -132,6 +147,7 @@ def parse_manifest(doc: object) -> RobotManifest:
         lifetime=lifetime,
         net=net,
         datasets=datasets,
+        media=tuple(media),
         heap_mb=heap_mb,
     )
 

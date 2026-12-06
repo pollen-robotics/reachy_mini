@@ -3101,6 +3101,236 @@ var ReachyMini = class extends EventTarget {
   }
 };
 
+// robot/media.ts
+function packMedia(header, payload) {
+  const head = new TextEncoder().encode(JSON.stringify(header));
+  const out = new Uint8Array(4 + head.length + (payload?.length ?? 0));
+  new DataView(out.buffer).setUint32(0, head.length, true);
+  out.set(head, 4);
+  if (payload) out.set(payload, 4 + head.length);
+  return out;
+}
+function unpackMedia(message) {
+  const view = new DataView(message);
+  const size = view.getUint32(0, true);
+  const header = JSON.parse(new TextDecoder().decode(new Uint8Array(message, 4, size)));
+  return { header, payload: new Uint8Array(message, 4 + size) };
+}
+var AudioConverter = class {
+  constructor(from, to) {
+    this.from = from;
+    this.to = to;
+  }
+  from;
+  to;
+  pos = 0;
+  carry = null;
+  push(input) {
+    const mixed = mixChannels(input, this.from.channels, this.to.channels);
+    if (this.from.rate === this.to.rate) return mixed;
+    const ch = this.to.channels;
+    const frames = mixed.length / ch;
+    if (frames === 0) return new Float32Array(0);
+    const step = this.from.rate / this.to.rate;
+    const at = (i, c) => (i < 0 ? (this.carry ?? mixed)[c] : mixed[i * ch + c]) ?? 0;
+    const out = [];
+    let p = this.carry ? this.pos : Math.max(this.pos, 0);
+    while (p <= frames - 1) {
+      const i0 = Math.floor(p);
+      const frac = p - i0;
+      for (let c = 0; c < ch; c++) {
+        const a = at(i0, c);
+        const b = i0 + 1 <= frames - 1 ? at(i0 + 1, c) : a;
+        out.push(a + (b - a) * frac);
+      }
+      p += step;
+    }
+    this.pos = p - frames;
+    this.carry = mixed.slice((frames - 1) * ch, frames * ch);
+    return Float32Array.from(out);
+  }
+};
+function mixChannels(input, from, to) {
+  if (from === to) return input;
+  const frames = Math.floor(input.length / from);
+  const out = new Float32Array(frames * to);
+  for (let f = 0; f < frames; f++) {
+    let sum = 0;
+    for (let c = 0; c < from; c++) sum += input[f * from + c] ?? 0;
+    const mean = sum / from;
+    for (let c = 0; c < to; c++) {
+      out[f * to + c] = c < from && from > 1 && to > 1 ? input[f * from + c] ?? 0 : mean;
+    }
+  }
+  return out;
+}
+var RobotMediaLink = class {
+  constructor(linkUrl) {
+    this.linkUrl = linkUrl;
+  }
+  linkUrl;
+  ws = null;
+  hello = null;
+  nextId = 1;
+  pending = /* @__PURE__ */ new Map();
+  listeners = /* @__PURE__ */ new Set();
+  closed = false;
+  // Every send goes through this chain, in call order: a clear() never
+  // overtakes the play() called before it.
+  tail = Promise.resolve();
+  camera = {
+    frame: async (opts = {}) => {
+      const reply = await this.request({
+        type: "frame",
+        width: opts.width,
+        format: opts.format ?? "jpeg",
+        quality: opts.quality ?? 80
+      });
+      return {
+        data: reply.data,
+        width: reply.width,
+        height: reply.height,
+        format: reply.format,
+        timestamp: reply.ts * 1e3
+      };
+    }
+  };
+  mic = {
+    listen: async (onSamples, format = {}) => {
+      const { mic } = await this.formats();
+      const converter = new AudioConverter(mic, { ...mic, ...format });
+      const listener = (samples) => onSamples(converter.push(samples));
+      this.listeners.add(listener);
+      if (this.listeners.size === 1) {
+        try {
+          await this.request({ type: "mic", on: true });
+        } catch (e) {
+          this.listeners.delete(listener);
+          throw e;
+        }
+      }
+      return async () => {
+        if (!this.listeners.delete(listener) || this.listeners.size > 0) return;
+        await this.request({ type: "mic", on: false });
+      };
+    }
+  };
+  speakerConverter = null;
+  speaker = {
+    play: (samples, format = {}) => this.enqueue(async (ws) => {
+      const { speaker } = await this.formats();
+      const from = { ...speaker, ...format };
+      const c = this.speakerConverter;
+      if (!c || c.from.rate !== from.rate || c.from.channels !== from.channels) {
+        this.speakerConverter = new AudioConverter(from, speaker);
+      }
+      const out = this.speakerConverter.push(samples);
+      const step = speaker.rate * speaker.channels;
+      for (let i = 0; i < out.length; i += step) {
+        const part = out.subarray(i, i + step);
+        ws.send(packMedia({ type: "speaker" }, new Uint8Array(part.buffer, part.byteOffset, part.byteLength)));
+      }
+    }),
+    clear: async () => {
+      await this.request({ type: "speaker_clear" });
+    },
+    wobble: async (on) => {
+      await this.request({ type: "wobble", on });
+    }
+  };
+  async formats() {
+    const hello = await this.connect();
+    if (!hello.mic || !hello.speaker) throw new Error(hello.error ?? "the robot has no audio");
+    return { mic: hello.mic, speaker: hello.speaker };
+  }
+  close() {
+    this.closed = true;
+    this.ws?.close();
+    this.failAll(new Error("app stopped"));
+  }
+  // ── Connection ─────────────────────────────────────────────────────
+  async socket() {
+    await this.connect();
+    if (!this.ws) throw new Error("media link closed");
+    return this.ws;
+  }
+  connect() {
+    if (this.closed) return Promise.reject(new Error("app stopped"));
+    if (this.hello) return this.hello;
+    const url = new URL(this.linkUrl);
+    url.pathname = "/media";
+    this.hello = new Promise((resolve, reject) => {
+      const ws = new WebSocket(url.href);
+      ws.binaryType = "arraybuffer";
+      this.ws = ws;
+      let greeted = false;
+      ws.onmessage = (ev) => {
+        if (typeof ev.data === "string") {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "hello") {
+            greeted = true;
+            resolve(msg);
+          } else {
+            this.onReply(msg);
+          }
+        } else {
+          this.onBinary(ev.data);
+        }
+      };
+      ws.onclose = () => {
+        this.hello = null;
+        this.ws = null;
+        this.failAll(new Error("media link closed"));
+        if (!greeted) reject(new Error("cannot open the media link"));
+        if (this.listeners.size > 0 && !this.closed) {
+          this.listeners.clear();
+          console.error("Error: media link closed, the microphone stopped");
+        }
+      };
+    });
+    return this.hello;
+  }
+  async request(body) {
+    const { reply } = await this.enqueue((ws) => {
+      const id = this.nextId++;
+      const reply2 = new Promise((resolve, reject) => {
+        this.pending.set(id, { resolve, reject });
+      });
+      ws.send(JSON.stringify({ ...body, id }));
+      return { reply: reply2 };
+    });
+    return reply;
+  }
+  enqueue(send) {
+    const run = this.tail.then(async () => send(await this.socket()));
+    this.tail = run.catch(() => void 0);
+    return run;
+  }
+  onReply(msg) {
+    const waiter = typeof msg.id === "number" ? this.pending.get(msg.id) : void 0;
+    if (!waiter) {
+      if (msg.error) console.error(`Error: media: ${msg.error}`);
+      return;
+    }
+    this.pending.delete(msg.id);
+    if (msg.error) waiter.reject(new Error(String(msg.error)));
+    else waiter.resolve(msg);
+  }
+  onBinary(message) {
+    const { header, payload } = unpackMedia(message);
+    if (header.type === "mic") {
+      const samples = new Float32Array(payload.slice().buffer);
+      for (const listener of this.listeners) listener(samples);
+    } else if (header.type === "frame") {
+      this.onReply({ ...header, data: payload.slice() });
+    }
+  }
+  failAll(error) {
+    for (const waiter of this.pending.values()) waiter.reject(error);
+    this.pending.clear();
+  }
+};
+
 // robot/runtime.ts
 var ROBOT_RUNTIME_PROTOCOL = 1;
 var LOG_NOTIFY_PER_S = 20;
@@ -3116,9 +3346,11 @@ var RobotRuntime = class {
     this.config = config;
     this.state = { ...def.state ?? {} };
     this.reachy = new ReachyMini({ appName: config.appName });
+    this.media = new RobotMediaLink(config.linkUrl);
     const self = this;
     this.ctx = {
       reachy: this.reachy,
+      media: this.media,
       appName: config.appName,
       signal: this.abort.signal,
       get state() {
@@ -3143,6 +3375,7 @@ var RobotRuntime = class {
   logBudget = LOG_NOTIFY_PER_S;
   logBudgetAt = Date.now();
   reachy;
+  media;
   ctx;
   async start() {
     await this.reachy.connectLocal(this.config.linkUrl);
@@ -3168,6 +3401,7 @@ var RobotRuntime = class {
     }
     for (const ws of this.sockets) ws.close();
     await this.server?.shutdown();
+    this.media.close();
     this.reachy.disconnect();
   }
   // ── RPC ────────────────────────────────────────────────────────────

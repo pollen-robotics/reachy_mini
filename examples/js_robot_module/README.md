@@ -24,6 +24,25 @@ The module default-exports `defineRobotApp({ state, methods, start, stop })`:
 `ctx.reachy` is the same SDK object a browser gets (`setTarget`, `gotoTarget`,
 `robotState`, ...), driven over a loopback link instead of WebRTC. `ctx.every`
 runs a drift-free loop, `ctx.sleep` waits and aborts when the app stops.
+`ctx.media` is the robot's camera, microphone and speaker (below).
+
+## Camera, microphone and speaker
+
+The daemon opens them for the module the way a Python app opens them on the
+robot (same camera reader, same echo-cancelled microphone, same speaker path),
+and releases them when the module stops:
+
+| Call | What it does |
+|---|---|
+| `ctx.media.camera.frame({width, format, quality})` | The latest frame, `jpeg` (default) or raw `rgb`, scaled down to `width` if given. Needs `camera` |
+| `ctx.media.mic.listen(onSamples, {rate, channels})` | Streams the microphone, converted to the format asked for; resolves with a function that stops it. Needs `microphone` |
+| `ctx.media.speaker.play(samples, {rate, channels})` | Queues samples on the speaker; says what format they are in, the conversion is done for you |
+| `ctx.media.speaker.clear()` | Drops what is queued (barge-in) |
+| `ctx.media.speaker.wobble(on)` | Moves the head with what is played, as when speaking |
+| `ctx.media.formats()` | The robot's own audio formats (16 kHz stereo) |
+
+Audio is float32, interleaved. A call that needs a grant the manifest doesn't
+declare fails with an error that says so.
 
 ## The manifest
 
@@ -38,6 +57,7 @@ The daemon builds the module's sandbox from it before running any of its code:
     "lifetime": "session",
     "net": ["api.example.com"],
     "datasets": ["owner/my-moves"],
+    "media": ["camera", "microphone"],
     "heap_mb": 128
   }
 }
@@ -49,6 +69,7 @@ The daemon builds the module's sandbox from it before running any of its code:
 | `lifetime` | `session` | `session`: stops 15 s after the last client using it disconnects (a phone that comes back in time keeps it). `resident`: runs until stopped or until another app takes the robot |
 | `net` | none | Internet hosts it may reach (`host` or `host:port`, no IP literals or `.local` names) |
 | `datasets` | none | Recorded-move datasets (`owner/name`) it may play or preload, besides the robot's default libraries |
+| `media` | none | `camera` and/or `microphone` (the speaker needs no grant) |
 | `heap_mb` | 192 | V8 heap cap, 32 to 512 MB |
 
 Unknown keys are ignored, so an app written for a newer robot still runs on an
@@ -103,7 +124,8 @@ another Space fails instead of replacing it. A Space that serves no
 The module runs under Deno with access to the robot (through the daemon's app
 link) and to the hosts its manifest lists only. It cannot reach the daemon's
 REST API, nor the local network. It has no
-file system access, no environment variables, no subprocesses and no FFI. Its
+file system access, no environment variables, no subprocesses and no FFI; it
+gets the camera and the microphone only if its manifest asks for them. Its
 heap is capped (`heap_mb`) and, on Linux, so is everything else it allocates
 (ArrayBuffers, wasm memory, workers), at twice the heap plus 512 MB of address
 space, of which Deno itself takes about 300 MB and each worker about 280 MB:

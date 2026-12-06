@@ -477,6 +477,7 @@ async def test_relay_installs_checks_and_removes_a_js_space(
                 "lifetime": "session",
                 "net": ["api.example.com"],
                 "datasets": [],
+                "media": [],
                 "heap_mb": 192,
             },
             "sha256": _sha(ROBOT_V1),
