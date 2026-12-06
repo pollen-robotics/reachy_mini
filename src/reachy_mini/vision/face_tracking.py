@@ -514,6 +514,11 @@ class _DetectionWorker:
                         # Disconnect while paused so the daemon serves nothing to this client.
                         pipeline.set_state(Gst.State.NULL)
                         playing = False
+                        # The head may move during the pause, so the face's
+                        # last image position says nothing about where it
+                        # will appear: re-acquire instead of rejecting the
+                        # first frames as a jump.
+                        self._selector = Tracker()
                     self._active.wait(0.2)
                     continue
                 if not playing:
