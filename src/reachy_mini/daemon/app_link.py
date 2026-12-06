@@ -32,7 +32,7 @@ import struct
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Iterable, Optional
 from urllib.parse import parse_qs, urlparse
 
 from websockets.asyncio.server import Server, ServerConnection, serve
@@ -53,10 +53,11 @@ if TYPE_CHECKING:
 # where its head-wobble offsets go.
 MediaFactory = Callable[[Callable[[SpeechOffsets], None]], MediaSource]
 
-# Commands robot-side app code may send. Anything else is refused, so a command
-# added to the protocol later stays off-limits to apps until someone decides
-# otherwise (tests/unit_tests/test_js_apps.py makes that decision explicit for
-# every command).
+# Commands robot-side app code, and a client of /ws/client (see client_link),
+# may send. Anything else is refused, so a command added to the protocol later
+# stays off-limits to apps until someone decides otherwise
+# (tests/unit_tests/test_js_apps.py makes that decision explicit for every
+# command).
 APP_LINK_ALLOWED_COMMANDS: frozenset[str] = frozenset(
     {
         # Motion
@@ -285,31 +286,65 @@ class AppLinkServer:
             self.logger.info("App %s unlinked (%s)", grant.app_name, url.path or "/")
 
 
-class _Link:
-    """One robot-side app connection."""
+class QueuedLink:
+    """A client of the DataChannel protocol over a WebSocket.
 
-    def __init__(
-        self,
-        server: AppLinkServer,
-        ws: ServerConnection,
-        token: str,
-        app_name: str,
-        datasets: frozenset[str] = frozenset(),
-    ) -> None:
-        self.server = server
-        self.ws = ws
-        self.token = token
-        self.app_name = app_name
-        self.datasets = datasets
-        self.peer_id = f"app-link:{app_name}:{id(self):x}"
+    What the robot module's link and ``/ws/client`` share: an outbox that
+    replies and broadcasts from any thread go through, the pose stream (the
+    WebRTC ``pose`` channel's frames, on this socket), and the session loop.
+    A subclass gives the transport (``_receive``, ``_send_text``), the
+    command server, and what its client may do (``_dispatch``).
+    """
+
+    def __init__(self, peer_id: str, logger: logging.Logger) -> None:
+        """Name the client ``peer_id`` (the command server's key for it)."""
+        self.peer_id = peer_id
+        self.logger = logger
         self.loop = asyncio.get_running_loop()
         self.outbox: asyncio.Queue[str] = asyncio.Queue()
         self._pose_task: Optional[asyncio.Task[None]] = None
-        # Own sequence: the backend's `_pose_seq` belongs to the GLib thread.
-        self._pose_seq = 0
 
-    # Thread-safe: the backend replies from its own loop thread.
+    def _receive(self) -> AsyncIterator[str]:
+        raise NotImplementedError
+
+    async def _send_text(self, text: str) -> None:
+        raise NotImplementedError
+
+    def _get_commands(self) -> Optional["CommandServer"]:
+        raise NotImplementedError
+
+    def _dispatch(self, text: str) -> None:
+        raise NotImplementedError
+
+    def _on_broadcast(self, payload: str) -> None:
+        self.enqueue(payload)
+
+    def _closed(self) -> None:
+        """Run once the client is gone."""
+
+    async def run(self) -> None:
+        """Serve the client until it leaves."""
+        commands = self._get_commands()
+        if commands is not None:
+            commands.add_broadcast_sink(self._on_broadcast)
+        writer = asyncio.create_task(self._write_loop())
+        try:
+            async for text in self._receive():
+                self._dispatch(text)
+        except Exception as e:  # noqa: BLE001 - a dropped socket ends the link
+            self.logger.debug("link %s read ended: %s", self.peer_id, e)
+        finally:
+            commands = self._get_commands()
+            if commands is not None:
+                commands.remove_broadcast_sink(self._on_broadcast)
+            self._set_pose_push(False)
+            writer.cancel()
+            self._closed()
+
+    # Thread-safe: replies come from the command loop, broadcasts from anywhere.
     def enqueue(self, payload: str, droppable: bool = False) -> None:
+        """Queue ``payload`` for the client; ``droppable`` ones go when it lags."""
+
         def _put() -> None:
             if droppable and self.outbox.qsize() >= _MAX_QUEUED_BEFORE_POSE_DROP:
                 return
@@ -323,35 +358,57 @@ class _Link:
     def _send_dict(self, resp: dict[str, Any]) -> None:
         self.enqueue(json.dumps(resp))
 
+    async def _write_loop(self) -> None:
+        while True:
+            await self._send_text(await self.outbox.get())
+
+    def _set_pose_push(self, enabled: bool) -> None:
+        if enabled and self._pose_task is None:
+            self._pose_task = asyncio.create_task(
+                push_pose(
+                    self._get_commands,
+                    lambda frame: self.enqueue(frame, droppable=True),
+                )
+            )
+        elif not enabled and self._pose_task is not None:
+            self._pose_task.cancel()
+            self._pose_task = None
+
+
+class _Link(QueuedLink):
+    """One robot-side app connection."""
+
+    def __init__(
+        self,
+        server: AppLinkServer,
+        ws: ServerConnection,
+        token: str,
+        app_name: str,
+        datasets: frozenset[str] = frozenset(),
+    ) -> None:
+        super().__init__(f"app-link:{app_name}:{id(self):x}", server.logger)
+        self.server = server
+        self.ws = ws
+        self.token = token
+        self.app_name = app_name
+        self.datasets = datasets
+
+    async def _receive(self) -> AsyncIterator[str]:
+        async for message in self.ws:
+            yield message if isinstance(message, str) else message.decode()
+
+    async def _send_text(self, text: str) -> None:
+        await self.ws.send(text)
+
+    def _get_commands(self) -> Optional["CommandServer"]:
+        return self.server._get_commands()
+
     def _on_broadcast(self, payload: str) -> None:
         # App JSON-RPC notifications are re-broadcast to every client; the app
         # already knows what it sent, so don't echo them back.
         if payload.lstrip().startswith('{"jsonrpc"'):
             return
         self.enqueue(payload)
-
-    async def run(self) -> None:
-        commands = self.server._get_commands()
-        if commands is not None:
-            commands.add_broadcast_sink(self._on_broadcast)
-        writer = asyncio.create_task(self._write_loop())
-        try:
-            async for message in self.ws:
-                text = message if isinstance(message, str) else message.decode()
-                self._dispatch(text)
-        except Exception as e:  # noqa: BLE001 - a dropped socket ends the link
-            self.server.logger.debug("link %s read ended: %s", self.peer_id, e)
-        finally:
-            commands = self.server._get_commands()
-            if commands is not None:
-                commands.remove_broadcast_sink(self._on_broadcast)
-            self._set_pose_push(False)
-            writer.cancel()
-
-    async def _write_loop(self) -> None:
-        while True:
-            payload = await self.outbox.get()
-            await self.ws.send(payload)
 
     def _dispatch(self, text: str) -> None:
         try:
@@ -404,7 +461,7 @@ class _Link:
             self._send_dict({"status": "ok", "command": cmd.type})
             return
 
-        commands = self.server._get_commands()
+        commands = self._get_commands()
         if commands is None:
             self._send_dict({"error": "daemon is not running", "command": cmd.type})
             return
@@ -416,36 +473,37 @@ class _Link:
 
         return dataset in DEFAULT_DATASETS or dataset in self.datasets
 
-    # -- pose push ---------------------------------------------------------
 
-    def _set_pose_push(self, enabled: bool) -> None:
-        if enabled and self._pose_task is None:
-            self._pose_task = asyncio.create_task(self._pose_loop())
-        elif not enabled and self._pose_task is not None:
-            self._pose_task.cancel()
-            self._pose_task = None
+async def push_pose(
+    get_commands: Callable[[], Optional["CommandServer"]],
+    send: Callable[[str], None],
+) -> None:
+    """Send the robot state as pose frames at ``POSE_PUSH_HZ`` until cancelled.
 
-    async def _pose_loop(self) -> None:
-        # Deadline-scheduled so the stream doesn't drift slower than the rate.
-        period = 1.0 / POSE_PUSH_HZ
-        next_t = time.monotonic()
-        while True:
-            commands = self.server._get_commands()
-            if commands is not None:
-                try:
-                    snapshot = commands.backend.build_state_snapshot()
-                except Exception:  # noqa: BLE001 - not ready yet: skip the tick
-                    snapshot = None
-                if snapshot is not None:
-                    self._pose_seq += 1
-                    frame = PoseFrame(state=snapshot, seq=self._pose_seq)
-                    self.enqueue(frame.model_dump_json(), droppable=True)
-            next_t += period
-            delay = next_t - time.monotonic()
-            if delay < 0:
-                next_t = time.monotonic()
-                delay = 0
-            await asyncio.sleep(delay)
+    What the WebRTC ``pose`` channel carries (``{"seq", "state"}``), for
+    transports that have no such channel. Own sequence: the backend's
+    ``_pose_seq`` belongs to the GLib thread.
+    """
+    # Deadline-scheduled so the stream doesn't drift slower than the rate.
+    period = 1.0 / POSE_PUSH_HZ
+    next_t = time.monotonic()
+    seq = 0
+    while True:
+        commands = get_commands()
+        if commands is not None:
+            try:
+                snapshot = commands.backend.build_state_snapshot()
+            except Exception:  # noqa: BLE001 - not ready yet: skip the tick
+                snapshot = None
+            if snapshot is not None:
+                seq += 1
+                send(PoseFrame(state=snapshot, seq=seq).model_dump_json())
+        next_t += period
+        delay = next_t - time.monotonic()
+        if delay < 0:
+            next_t = time.monotonic()
+            delay = 0
+        await asyncio.sleep(delay)
 
 
 class _MediaLink:

@@ -103,3 +103,55 @@ describe('connectLocal', () => {
         expect(r.setAntennasDeg(0, 0)).toBe(false);
     });
 });
+
+describe('connectLan', () => {
+    const URL = 'ws://192.168.1.95:8000/ws/client';
+
+    it('says hello like a data channel client', async () => {
+        const r = new ReachyMini({ client: 'test-page' } as never);
+        await r.connectLan(URL);
+        const ws = FakeWebSocket.last!;
+        expect(ws.url).toBe(URL);
+        expect(ws.sent.map((m) => m.type)).toEqual(['subscribe_pose', 'get_version']);
+        ws.deliver({ version: '1.16.0', client_hello: true });
+        await vi.waitFor(() => expect(ws.sent.at(-1)).toMatchObject({ type: 'client_hello', client: 'test-page' }));
+    });
+
+    it('stops without a central session to end', async () => {
+        const r = new ReachyMini();
+        await r.connectLan(URL);
+        const ws = FakeWebSocket.last!;
+        await expect(r.stopSession()).resolves.toBeUndefined();
+        expect(ws.readyState).toBe(3);
+        expect(r.setAntennasDeg(0, 0)).toBe(false);
+    });
+
+    it('re-dials a dropped link until it comes back, unless stopped', async () => {
+        vi.useFakeTimers();
+        try {
+            const r = new ReachyMini();
+            const streaming = vi.fn();
+            r.addEventListener('streaming', streaming);
+            await r.connectLan(URL);
+            const first = FakeWebSocket.last!;
+            first.close(); // the daemon restarted
+            expect(r.state).toBe('disconnected');
+
+            await vi.advanceTimersByTimeAsync(1000);
+            const second = FakeWebSocket.last!;
+            expect(second).not.toBe(first);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(r.state).toBe('streaming');
+            expect(streaming).toHaveBeenCalledTimes(2);
+            expect(r.setAntennasDeg(5, 5)).toBe(true);
+
+            // Dropped again, then stopped before the redial: nothing re-dials.
+            second.close();
+            await r.stopSession();
+            await vi.advanceTimersByTimeAsync(20_000);
+            expect(FakeWebSocket.last).toBe(second);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+});

@@ -952,6 +952,8 @@ var log3 = createLogger("sdk");
 var POSE_STREAM_FRESH_MS = 750;
 var PEER_LINK_LIVE_MS = 2500;
 var RETIRED_SESSIONS_MAX = 8;
+var DIRECT_REDIAL_FIRST_MS = 1e3;
+var DIRECT_REDIAL_MAX_MS = 1e4;
 var SIGNALING_STALL_MS = 75e3;
 var SIGNALING_FROZEN_SLACK_MS = 15e3;
 var SIGNALING_FROZEN_GRACE_MS = 5e3;
@@ -982,6 +984,10 @@ var ReachyMini = class extends EventTarget {
   // out of order (older seq) are dropped so a late packet can't rewind the
   // live mirror. `null` until the first pose frame.
   _lastPoseSeq = null;
+  // Connected straight to the daemon (`connectLocal` / `connectLan`), with no
+  // central session to end, and the pending redial of a dropped LAN link.
+  _direct = false;
+  _directRedial = null;
   // When the last pushed pose frame was applied, used to park the periodic
   // `get_state` poll while the stream is live (see POSE_STREAM_FRESH_MS).
   _lastPoseFrameAt = 0;
@@ -1760,10 +1766,25 @@ var ReachyMini = class extends EventTarget {
    * is always on (50 Hz).
    */
   async connectLocal(url) {
+    await this._openDirect(url, { hello: false, reconnect: false });
+  }
+  /**
+   * Drive a robot on the same network directly, with no WebRTC, central
+   * signaling, HF account or internet: the daemon's `/ws/client` speaks
+   * the data channel's protocol. Every control method then works as over
+   * WebRTC (commands, state, robot apps); video and audio don't come
+   * along. `url` is the daemon's `ws://<robot>:8000/ws/client`. A dropped
+   * link is re-dialled until it comes back or the session is stopped.
+   */
+  async connectLan(url) {
+    await this._openDirect(url, { hello: true, reconnect: true });
+  }
+  async _openDirect(url, opts) {
     if (this._dc) throw new Error("Already connected to a robot");
     const reassembler = new MessageReassembler();
     this._lastPoseSeq = null;
-    this._dc = await openLocalLink(url, {
+    let channel = null;
+    channel = await openLocalLink(url, {
       onMessage: (text) => {
         const msg = JSON.parse(text);
         if (typeof msg.seq === "number" && msg.state) {
@@ -1777,6 +1798,7 @@ var ReachyMini = class extends EventTarget {
         if (full) this._handleRobotMessage(full);
       },
       onClose: (reason) => {
+        if (!channel || this._dc !== channel) return;
         this._pending.settleAll(new Error(`Robot link closed: ${reason}`));
         this._dc = null;
         this._dcOpen = false;
@@ -1784,22 +1806,48 @@ var ReachyMini = class extends EventTarget {
           this._state = "disconnected";
           this._emit("sessionStopped", { reason: "link_closed", message: reason });
         }
+        if (opts.reconnect) this._redialDirect(url, opts, DIRECT_REDIAL_FIRST_MS);
       }
     });
+    this._dc = channel;
+    this._direct = true;
     this._dcOpen = true;
     this._selectedRobotId = "local";
     this._sessionId = "local";
     this._state = "streaming";
     this._sendCommand({ type: "subscribe_pose" });
+    if (opts.hello) {
+      this._helloSent = false;
+      this._sendCommand({ type: "get_version" });
+    }
     this._emit("streaming", { sessionId: "local", robotId: "local" });
+  }
+  _redialDirect(url, opts, delayMs) {
+    this._directRedial = setTimeout(() => {
+      this._directRedial = null;
+      this._openDirect(url, opts).catch(
+        () => this._redialDirect(url, opts, Math.min(delayMs * 2, DIRECT_REDIAL_MAX_MS))
+      );
+    }, delayMs);
+  }
+  /** Forget a direct link (and its pending redial); true if there was one. */
+  _dropDirect() {
+    if (this._directRedial) {
+      clearTimeout(this._directRedial);
+      this._directRedial = null;
+    }
+    const direct = this._direct;
+    this._direct = false;
+    return direct;
   }
   async stopSession() {
     this._supervisor.cancelRedial();
     this._logSubscribers.clear();
     this._updateProgressSubscribers.clear();
     this._outgoingAudioTrack = null;
+    const direct = this._dropDirect();
     const sessionId = this._closeTransport(new Error("Session stopped"));
-    if (sessionId) {
+    if (sessionId && !direct) {
       await this._sendToServer({ type: "endSession", sessionId, reason: "client_stop" });
     }
     const wasStreaming = this._state === "streaming";
@@ -1820,8 +1868,9 @@ var ReachyMini = class extends EventTarget {
     this._outgoingAudioTrack = null;
     this._clearSignalingRetry();
     this._signalingDown = false;
+    const direct = this._dropDirect();
     const sessionId = this._closeTransport(new Error("Disconnected"));
-    if (sessionId && this._token) {
+    if (sessionId && this._token && !direct) {
       void this._sendToServer({ type: "endSession", sessionId, reason: "client_disconnect" });
     }
     this._robots = [];

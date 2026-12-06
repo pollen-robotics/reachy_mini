@@ -1596,11 +1596,36 @@ class CommandServer:
         self._peer_disconnect_listeners.append(listener)
 
     def _handle_webrtc_message(self, peer_id: str, message: str) -> None:
+        self.handle_client_message(
+            peer_id, message, lambda resp: self._send_webrtc_response(peer_id, resp)
+        )
+
+    def submit_client_message(
+        self, peer_id: str, message: str, send: Callable[[dict[str, Any]], None]
+    ) -> None:
+        """Thread-safe :meth:`handle_client_message`, run on the command loop."""
+        if self._log_loop is not None:
+            self._log_loop.call_soon_threadsafe(
+                self.handle_client_message, peer_id, message, send
+            )
+        else:
+            self.handle_client_message(peer_id, message, send)
+
+    def client_closed(self, peer_id: str) -> None:
+        """Forget a client that left, whatever carried it (thread-safe)."""
+        self._on_peer_disconnect(peer_id)
+
+    def handle_client_message(
+        self, peer_id: str, message: str, send: Callable[[dict[str, Any]], None]
+    ) -> None:
+        """Handle one client frame: a command or a JSON-RPC request.
+
+        The same for every transport that speaks the DataChannel protocol
+        (WebRTC's data channel, the LAN WebSocket): only ``send``, which
+        replies to that client, differs. Runs on the command loop.
+        """
         # A new command means a new owner: cancel any pending idle reset.
         self._cancel_idle_reset()
-
-        def send(resp: dict[str, Any]) -> None:
-            self._send_webrtc_response(peer_id, resp)
 
         try:
             obj = json.loads(message)

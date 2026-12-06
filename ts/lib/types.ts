@@ -488,6 +488,8 @@ export interface ReachyMiniInstance extends EventTarget {
     connect(token?: string): Promise<void>;
     /** Robot-side only: drive the robot over the daemon's loopback app link. */
     connectLocal(url: string): Promise<void>;
+    /** Drive a robot on the same network over its `/ws/client`, without WebRTC. */
+    connectLan(url: string): Promise<void>;
     /** Call a JSON-RPC method on the robot or its running app. */
     rpcCall<T = unknown>(
         method: string,
