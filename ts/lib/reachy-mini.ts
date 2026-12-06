@@ -9,6 +9,8 @@ import {
     oauthLoginUrl,
 } from '@huggingface/hub';
 
+import { openLocalLink } from './local-link.js';
+import type { CommandChannel } from './local-link.js';
 import { createLogger } from './logger.js';
 import { degToRad, rpyToMatrix } from './math.js';
 import { MessageReassembler } from './message-chunks.js';
@@ -219,7 +221,8 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
 
     // ─── WebRTC ──────────────────────────────────────────────────────────
     _pc: RTCPeerConnection | null = null;
-    private _dc: RTCDataChannel | null = null;
+    // The WebRTC control DataChannel, or the loopback link on the robot.
+    private _dc: CommandChannel | null = null;
     private _sessionId: string | null = null;
     /** Our session after central dropped it while the peer link lived on. */
     private _staleSessionId: string | null = null;
@@ -949,7 +952,7 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
                     return;
                 }
                 this._dc = ch;
-                this._dc.onopen = () => {
+                ch.onopen = () => {
                     this._dcOpen = true;
                     this._checkSessionReady();
                     // No reply slot: an app's own getVersion() must not be superseded.
@@ -960,7 +963,7 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
                 // Replies over 64 KiB arrive as ordered chunks; one
                 // reassembler per channel, so nothing leaks across sessions.
                 const reassembler = new MessageReassembler();
-                this._dc.onmessage = (ev) => {
+                ch.onmessage = (ev) => {
                     const msg = reassembler.accept(JSON.parse(ev.data));
                     if (msg) this._handleRobotMessage(msg);
                 };
@@ -1104,6 +1107,48 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
         if (!this._supervisor.redialing) {
             this._emit('sessionRejected', { reason: msg.reason, activeApp: msg.activeApp });
         }
+    }
+
+    /**
+     * Drive the robot from code running ON it (a JS app's robot module),
+     * through the daemon's loopback app link instead of WebRTC. The robot
+     * runtime calls this for you; every other method then works unchanged.
+     * There is no signaling, auth or media on this path, and the pose stream
+     * is always on (50 Hz).
+     */
+    async connectLocal(url: string): Promise<void> {
+        if (this._dc) throw new Error('Already connected to a robot');
+        const reassembler = new MessageReassembler();
+        this._lastPoseSeq = null;
+        this._dc = await openLocalLink(url, {
+            onMessage: (text) => {
+                const msg = JSON.parse(text) as Record<string, unknown>;
+                if (typeof msg.seq === 'number' && msg.state) {
+                    if (this._lastPoseSeq !== null && msg.seq <= this._lastPoseSeq) return;
+                    this._lastPoseSeq = msg.seq;
+                    this._lastPoseFrameAt = Date.now();
+                    this._handleRobotMessage(msg, true);
+                    return;
+                }
+                const full = reassembler.accept(msg);
+                if (full) this._handleRobotMessage(full);
+            },
+            onClose: (reason) => {
+                this._pending.settleAll(new Error(`Robot link closed: ${reason}`));
+                this._dc = null;
+                this._dcOpen = false;
+                if (this._state === 'streaming') {
+                    this._state = 'disconnected';
+                    this._emit('sessionStopped', { reason: 'link_closed', message: reason });
+                }
+            },
+        });
+        this._dcOpen = true;
+        this._selectedRobotId = 'local';
+        this._sessionId = 'local';
+        this._state = 'streaming';
+        this._sendCommand({ type: 'subscribe_pose' });
+        this._emit('streaming', { sessionId: 'local', robotId: 'local' });
     }
 
     async stopSession(): Promise<void> {

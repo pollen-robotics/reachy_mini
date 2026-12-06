@@ -17,6 +17,11 @@
       "import": "./dist/animation/index.js",
       "default": "./dist/animation/index.js"
     },
+    "./robot": {
+      "types": "./dist/robot/index.d.ts",
+      "import": "./dist/robot/index.js",
+      "default": "./dist/robot/index.js"
+    },
     "./host": {
       "types": "./host/dist/index.d.ts",
       "import": "./host/dist/index.js"
@@ -57,7 +62,8 @@
     "dev": "cd host && vite",
     "test": "vitest run",
     "test:watch": "vitest",
-    "clean": "rm -rf dist host/dist"
+    "clean": "rm -rf dist host/dist",
+    "build:robot-runtime": "node scripts/build-robot-runtime.mjs"
   },
   "dependencies": {
     "@emotion/react": "^11.14.0",

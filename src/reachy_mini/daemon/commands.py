@@ -130,6 +130,9 @@ class CommandServer:
         ] = None
         # Set by WSServer.start(); WebRTC broadcasts use _send_message_to_webrtc.
         self._ws_broadcast_callback: Optional[Callable[[str], None]] = None
+        # Further broadcast receivers, e.g. robot-side app links
+        # (daemon/app_link.py). Each must be thread-safe.
+        self._broadcast_sinks: list[Callable[[str], None]] = []
         # Per-peer journalctl tasks, cancelled on unsubscribe or disconnect.
         self._log_tasks: dict[str, "asyncio.Task[None]"] = {}
         # Loop for data-channel work, so GLib-thread callbacks can hop onto it.
@@ -1463,6 +1466,50 @@ class CommandServer:
                 self._ws_broadcast_callback(payload)
             except Exception as e:
                 self.logger.warning(f"broadcast: WS broadcast failed: {e}")
+        for sink in list(self._broadcast_sinks):
+            try:
+                sink(payload)
+            except Exception as e:
+                self.logger.warning(f"broadcast: sink failed: {e}")
+
+    def add_broadcast_sink(self, sink: Callable[[str], None]) -> None:
+        """Also deliver every broadcast to ``sink`` (must be thread-safe)."""
+        self._broadcast_sinks.append(sink)
+
+    def remove_broadcast_sink(self, sink: Callable[[str], None]) -> None:
+        """Stop delivering broadcasts to ``sink``; no-op if unknown."""
+        try:
+            self._broadcast_sinks.remove(sink)
+        except ValueError:
+            pass
+
+    def submit_command(
+        self,
+        cmd: AnyCommand,
+        send_response: Callable[[dict[str, Any]], None],
+        peer_id: Optional[str] = None,
+    ) -> None:
+        """Run :meth:`process_command` on the loop the DataChannel uses.
+
+        Thread-safe entry point for transports living on another loop (the
+        robot-side app link). Long-running commands (gotos, moves) then run as
+        tasks next to the WebRTC ones, so the move guard and the stop/cancel
+        tokens behave the same whichever transport started them. Without a
+        media server there is no such loop and the command runs on the
+        caller's loop.
+        """
+
+        def _run() -> None:
+            try:
+                self.process_command(cmd, send_response=send_response, peer_id=peer_id)
+            except Exception as e:
+                self.logger.error(f"{cmd.type} from {peer_id}: {e}")
+                send_response({"error": str(e), "command": cmd.type})
+
+        if self._log_loop is not None:
+            self._log_loop.call_soon_threadsafe(_run)
+        else:
+            _run()
 
     def set_restart_daemon_callback(self, callback: Callable[[], None]) -> None:
         """Wire the synchronous trigger used by the ``restart_daemon`` cmd.
