@@ -212,6 +212,9 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
                 f"Dataset updater started (interval: {args.dataset_update_interval_hours}h)"
             )
 
+        # Installed pages open with no app running and no internet.
+        await app.state.app_manager.serve_js_pages()
+
         try:
             # Install the startup app (if missing) before waking the robot, so a
             # long download/install doesn't leave it awake and idle. The wireless
@@ -374,6 +377,9 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
         wireless_version=args.wireless_version,
         desktop_app_daemon=args.desktop_app_daemon,
         daemon=app.state.daemon,
+        # Installed JS apps' pages are reachable where the API is.
+        page_host=_resolve_bind_host(args),
+        daemon_port=args.fastapi_port,
     )
     # Give the daemon a handle back to the app manager so `Daemon.start` can
     # wire the JSON-RPC app relay (apps.* + conversation.* over the DataChannel).
@@ -443,7 +449,8 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
     # requests and the Origin header on state-changing ones. Added before CORS
     # so CORS stays outermost and rejections for allowed origins carry its
     # headers; requests without an Origin (curl, SDK, native apps) pass through.
-    app.add_middleware(LocalNetworkGuardMiddleware)
+    # An installed JS app's page reaches the daemon through /ws/client only.
+    app.add_middleware(LocalNetworkGuardMiddleware, app_page_paths={"/ws/client"})
 
     # Restrict cross-origin access to local browser tooling and the native app
     # webviews (see CORS_ORIGIN_REGEX); everything else is same-origin or WebRTC.

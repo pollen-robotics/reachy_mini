@@ -15,6 +15,7 @@ gets, not what the robot's owner gets: the commands robot modules may send
 administration refused), its app's own methods (``app.*``) and starting or
 stopping apps (:data:`CLIENT_RPC_METHODS`). Installing apps, updates, the HF
 token and the like stay with the REST API and WebRTC.
+It is also the one daemon endpoint an installed app's page may use.
 """
 
 from __future__ import annotations

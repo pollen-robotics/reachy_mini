@@ -17,7 +17,7 @@ from typing import Any, Callable, Optional
 
 import pytest
 from websockets.asyncio.client import connect
-from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from reachy_mini.apps import AppInfo, SourceKind, js_runtime
 from reachy_mini.apps.js_installed import InstalledJsApp, InstalledJsApps
@@ -745,6 +745,25 @@ async def test_real_runtime_stop_during_start_is_not_an_error(
         await link.stop()
     errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
     assert errors == []
+
+
+@pytest.mark.asyncio
+async def test_real_runtime_only_the_daemon_calls_a_module(tmp_path: Path) -> None:
+    """A browser page on this machine could find the module's port: refused."""
+    _deno_or_skip()
+    manager, link, _ = await _start_with_real_runtime(tmp_path, STORAGE_MODULE)
+    try:
+        url = manager.get_running_app_url()
+        assert url is not None
+        ws_url = url.replace("http://", "ws://").rstrip("/") + "/rpc"
+        with pytest.raises(InvalidStatus) as refused:
+            async with connect(ws_url, origin="http://localhost:5173"):  # type: ignore[arg-type]
+                pass
+        assert refused.value.response.status_code == 403
+        assert (await _call(manager, "app.put", {"k": "a", "v": "1"}))["result"]
+    finally:
+        await manager.stop_current_app(timeout=5)
+        await link.stop()
 
 
 STORAGE_MODULE = """export default { methods: {

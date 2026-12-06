@@ -9,7 +9,7 @@
  *   - calls map to `app.<method>`, events/logs/state to the module's
  *     notifications, and state never goes back in time (`rev`).
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { defineRobotApp } from '../robot/index.js';
 import { attachRobotApp, startRobotApp } from './robot-app-client.js';
@@ -75,6 +75,28 @@ describe('startRobotApp', () => {
         expect(calls.find(([m]) => m === 'apps.start')![1]).toEqual({ name: 'demo' });
         expect(app.sha256).toBe(INSTALLED_SHA);
         expect(app.state).toEqual({ n: 1 });
+    });
+
+    it('on a page the robot served, starts the app it was installed as', async () => {
+        // The Space `someone/alive-demo` installs as `alive-demo`; its page says `alive`.
+        const { reachy, calls } = fakeRobot({
+            installed: [{ name: 'alive-demo', kind: 'js', sha256: INSTALLED_SHA }],
+        });
+        vi.stubGlobal('fetch', async (url: URL | string) =>
+            String(url) === '/__reachy_mini__/lan.json'
+                ? new Response(JSON.stringify({ app: 'alive-demo', client: 'ws://10.0.0.2:8000/ws/client' }), {
+                      headers: { 'content-type': 'application/json' },
+                  })
+                : new Response('not on the robot', { status: 404 }),
+        );
+        let app;
+        try {
+            app = await startRobotApp(reachy, { name: 'alive' });
+        } finally {
+            vi.unstubAllGlobals();
+        }
+        expect(calls.find(([m]) => m === 'apps.start')![1]).toEqual({ name: 'alive-demo' });
+        expect(app.sha256).toBe(INSTALLED_SHA);
     });
 
     it('reattaches to the installed module when it already runs', async () => {

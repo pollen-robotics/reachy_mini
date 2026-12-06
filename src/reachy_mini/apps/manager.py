@@ -5,6 +5,7 @@ import contextlib
 import json
 import logging
 import os
+import shutil
 import signal
 import time
 from dataclasses import dataclass
@@ -22,7 +23,8 @@ from reachy_mini.utils.interpolation import distance_between_poses
 
 from . import AppInfo, SourceKind, js_runtime
 from .js_installed import InstalledJsApp, InstalledJsApps
-from .js_manifest import RobotManifest
+from .js_manifest import RobotManifest, parse_manifest, parse_site
+from .js_sites import SiteServers
 from .sources import hf_space, js_space, local_common_venv
 
 if TYPE_CHECKING:
@@ -140,8 +142,14 @@ class AppManager:
         wireless_version: bool = False,
         desktop_app_daemon: bool = False,
         daemon: Optional["Daemon"] = None,
+        page_host: Optional[str] = None,
+        daemon_port: int = 8000,
     ) -> None:
-        """Initialize the AppManager."""
+        """Initialize the AppManager.
+
+        Installed JS apps' pages are served on ``page_host`` (the daemon's own
+        bind address) from :meth:`serve_js_pages` on; None serves none.
+        """
         self.current_app = None  # type: RunningApp | None
         self.logger = logging.getLogger("reachy_mini.apps.manager")
         self.wireless_version = wireless_version
@@ -150,7 +158,23 @@ class AppManager:
         self.daemon = daemon
         # The installed JS apps with their robot modules.
         self.js_installed = InstalledJsApps()
+        self.js_pages = SiteServers(page_host, daemon_port)
         self._kill_orphaned_apps()
+
+    async def serve_js_pages(self) -> None:
+        """Serve the pages of the installed JS apps (once, at startup)."""
+        # No install runs yet: what is being downloaded was interrupted.
+        self.js_installed.discard_staged()
+        for app in self.js_installed.list_apps():
+            await self._serve_js_page(app)
+
+    async def _serve_js_page(self, app: InstalledJsApp) -> None:
+        if app.site is None:
+            await asyncio.to_thread(self.js_pages.stop, app.name)
+            return
+        await asyncio.to_thread(
+            self.js_pages.serve, app, self.js_installed.site_dir(app.site)
+        )
 
     def _kill_orphaned_apps(self) -> None:
         """Kill apps left running by daemons that died without stopping them.
@@ -215,6 +239,7 @@ class AppManager:
         """Clean up the AppManager, stopping any running app."""
         if self.is_app_running():
             await self.stop_current_app()
+        await asyncio.to_thread(self.js_pages.stop_all)
 
     def _kill_process_tree(self, pid: int) -> None:
         """Kill a process and all its children recursively."""
@@ -281,6 +306,11 @@ class AppManager:
         """
         js_app = self.js_installed.get(app_name)
         if js_app is not None:
+            if js_app.sha256 is None:
+                raise RuntimeError(
+                    f"{app_name} is a page only, with nothing to run on the robot: "
+                    f"open {js_app.page_url(self.js_pages.host) or 'its page'}"
+                )
             return await self.start_js_app(
                 app_name,
                 js_app.sha256,
@@ -723,7 +753,12 @@ class AppManager:
                 wireless_version=self.wireless_version,
                 desktop_app_daemon=self.desktop_app_daemon,
             )
-            js_apps = [app.to_app_info() for app in self.js_installed.list_apps()]
+            # A page is advertised only where it is served.
+            serving = set(self.js_pages.serving())
+            js_apps = [
+                app.to_app_info(self.js_pages.host if app.name in serving else None)
+                for app in self.js_installed.list_apps()
+            ]
             return [*python_apps, *js_apps]
         elif source in (SourceKind.LOCAL, SourceKind.JS_BUNDLE):
             return []
@@ -776,44 +811,80 @@ class AppManager:
                 f"a JS app named {app.name!r} is already installed "
                 f"from {existing.space_id}"
             )
-        site = js_space.site_url(space_id, app.extra.get("sdk"))
-        logger.info(f"Fetching the robot module of {space_id} from {site}")
-        try:
-            module = await js_space.fetch_robot_module(space_id, app.extra.get("sdk"))
-        except js_space.NoRobotModule as e:
-            raise RuntimeError(
-                f"{e}: this JS app runs only in the browser, "
-                "there is nothing to install on the robot"
-            ) from None
-        manifest = module.manifest
+        sdk = app.extra.get("sdk")
         logger.info(
-            f"Robot module {manifest.entry} ({len(module.code)} bytes, "
-            f"sha256 {module.sha256[:12]}), lifetime {manifest.lifetime.value}, "
-            f"internet {list(manifest.net) or 'none'}"
+            f"Fetching {space_id}'s app from {js_space.site_url(space_id, sdk)}"
         )
-        card = app.extra.get("cardData")
-        card = card if isinstance(card, dict) else {}
-        sha = app.extra.get("sha")
-        self.js_installed.save(
-            InstalledJsApp(
+        try:
+            doc = await js_space.fetch_manifest(space_id, sdk)
+        except js_space.NoManifest as e:
+            raise RuntimeError(
+                f"{e}: build the app with the SDK's Vite plugin "
+                "(@pollen-robotics/reachy-mini-sdk/vite) and push it"
+            ) from None
+        robot = parse_manifest(doc) if "robot" in doc else None
+        site = parse_site(doc)
+        if robot is None and site is None:
+            raise RuntimeError(
+                f"{space_id}'s reachy_mini.json declares no robot module and no "
+                "page: build the app with the SDK's Vite plugin and push it"
+            )
+        module = None
+        if robot is not None:
+            module = await js_space.fetch_robot_code(space_id, sdk, robot)
+            logger.info(
+                f"Robot module {robot.entry} ({len(module.code)} bytes, "
+                f"sha256 {module.sha256[:12]}), lifetime {robot.lifetime.value}, "
+                f"internet {list(robot.net) or 'none'}"
+            )
+        manifest = robot.to_dict() if robot is not None else {"manifest_version": 1}
+        staged = None
+        try:
+            if site is not None:
+                manifest["site"] = site.to_dict()
+                if existing is None or existing.site != site.site_id:
+                    staged = self.js_installed.stage_site()
+                    await js_space.fetch_site(space_id, sdk, site, staged)
+                logger.info(
+                    f"Page of {len(site.files)} files "
+                    f"({sum(f.size for f in site.files)} bytes)"
+                )
+            card = app.extra.get("cardData")
+            card = card if isinstance(card, dict) else {}
+            sha = app.extra.get("sha")
+            installed = InstalledJsApp(
                 name=app.name,
                 space_id=space_id,
                 space_sha=sha if isinstance(sha, str) else None,
-                sha256=module.sha256,
-                manifest=manifest.to_dict(),
+                sha256=module.sha256 if module is not None else None,
+                manifest=manifest,
                 title=card.get("title"),
                 emoji=card.get("emoji"),
                 description=app.description,
                 private=bool(app.extra.get("private")),
-            ),
-            module.code,
+                site=site.site_id if site is not None else None,
+                port=self.js_installed.reserve_port(app.name) if site else None,
+            )
+            await asyncio.to_thread(
+                self.js_installed.save,
+                installed,
+                module.code if module is not None else None,
+                staged,
+            )
+        finally:
+            if staged is not None:
+                shutil.rmtree(staged, ignore_errors=True)
+        await self._serve_js_page(installed)
+        url = installed.page_url(self.js_pages.host)
+        logger.info(
+            f"Installed JS app {app.name}" + (f", page at {url}" if url else "")
         )
-        logger.info(f"Installed JS app {app.name}")
 
     async def remove_app(self, app_name: str, logger: logging.Logger) -> None:
         """Remove an installed app by name."""
         js_app = self.js_installed.get(app_name)
         if js_app is not None:
+            await asyncio.to_thread(self.js_pages.stop, app_name)
             self.js_installed.remove(app_name)
             telemetry.capture(
                 "robot_app_removed",

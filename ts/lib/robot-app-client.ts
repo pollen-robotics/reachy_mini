@@ -8,6 +8,7 @@
  * the daemon, `app.*` relayed to the module).
  */
 
+import { readLanConfig } from './local-link.js';
 import type { ReachyMiniInstance } from './types.js';
 
 export interface StartRobotAppOptions {
@@ -82,7 +83,10 @@ export async function startRobotApp<
 >(reachy: ReachyMiniInstance, opts: StartRobotAppOptions): Promise<RobotAppHandle<D>> {
     const status = await reachy.rpcCall<AppsStatus>('apps.status');
     const { apps } = await reachy.rpcCall<{ apps: InstalledApp[] }>('apps.list_installed');
-    const installed = apps.find((a) => a.name === opts.name && a.kind === 'js');
+    const findJs = (name: string) => apps.find((a) => a.name === name && a.kind === 'js');
+    // A page the robot served belongs to the app installed under the robot's
+    // name for it (the Space's), whatever name the page passes.
+    const installed = findJs(opts.name) ?? (await installedLanApp(findJs));
     if (!installed?.sha256) {
         throw new Error(`${opts.name} is not installed on the robot: install its Space first`);
     }
@@ -92,9 +96,16 @@ export async function startRobotApp<
         // Any app holding the slot, including one that crashed ('error'),
         // must be cleared first.
         if (status.state !== 'idle') await reachy.rpcCall('apps.stop', {}, { timeoutMs: 30000 });
-        await reachy.rpcCall('apps.start', { name: opts.name }, { timeoutMs: 30000 });
+        await reachy.rpcCall('apps.start', { name: installed.name }, { timeoutMs: 30000 });
     }
-    return attachRobotApp<D>(reachy, opts.name, installed.sha256);
+    return attachRobotApp<D>(reachy, installed.name, installed.sha256);
+}
+
+async function installedLanApp(
+    findJs: (name: string) => InstalledApp | undefined,
+): Promise<InstalledApp | undefined> {
+    const lan = await readLanConfig();
+    return lan ? findJs(lan.app) : undefined;
 }
 
 /** Attach to the running robot module. */

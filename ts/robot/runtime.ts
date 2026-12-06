@@ -132,6 +132,9 @@ export class RobotRuntime<S extends object> {
         if (url.pathname !== '/rpc' || req.headers.get('upgrade') !== 'websocket') {
             return new Response('not found', { status: 404 });
         }
+        // Only the daemon calls in, and it sends no Origin: a browser does,
+        // and any page on this machine could otherwise find the port.
+        if (req.headers.has('origin')) return new Response('forbidden', { status: 403 });
         const { socket, response } = Deno.upgradeWebSocket(req);
         socket.onopen = () => this.sockets.add(socket);
         socket.onclose = () => this.sockets.delete(socket);

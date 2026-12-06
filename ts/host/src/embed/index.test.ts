@@ -121,6 +121,10 @@ class FakeReachyMini extends EventTarget {
     mark(`sdk:startSession:${peerId}`);
   };
 
+  connectLan = async (url: string): Promise<void> => {
+    mark(`sdk:connectLan:${url}`);
+  };
+
   getVersion = (): Promise<string> => {
     mark('sdk:getVersion');
     return this.versionGate ? this.versionGate.promise : Promise.resolve('9.9.9');
@@ -594,5 +598,48 @@ describe('graceful leave (host:leaving)', () => {
     expect(timeline).toContain('sdk:stopSession');
     expect(timeline).not.toContain('sdk:gotoSleep');
     expect(timeline).not.toContain('post:embed:left');
+  });
+});
+
+/* ─────────────────── A page the robot served ─────────────────── */
+
+describe('a page the robot served (no host)', () => {
+  const LAN = { app: 'demo', client: 'ws://192.168.1.95:8000/ws/client' };
+
+  it('connects to that robot directly: no sign-in, no central, no host', async () => {
+    // Top level: no parent shell, no creds in the hash.
+    Object.defineProperty(window, 'parent', { configurable: true, get: () => window });
+    window.location.hash = '';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        url === '/__reachy_mini__/lan.json'
+          ? new Response(JSON.stringify(LAN), { headers: { 'content-type': 'application/json' } })
+          : Promise.reject(new Error('network disabled in tests')),
+      ),
+    );
+    const embed = (await import('./index')) as EmbedModule;
+    const selfPost = vi.spyOn(window, 'postMessage');
+
+    const handle = await embed.connectToHost();
+
+    // Nothing to tell a host that isn't there.
+    expect(selfPost).not.toHaveBeenCalled();
+    expect(timeline).toEqual([
+      'sdk:new',
+      `sdk:connectLan:${LAN.client}`,
+      'sdk:getVersion',
+      'sdk:ensureAwake',
+    ]);
+    expect(handle.appName).toBe('demo');
+    expect(handle.reachy).toBe(FakeReachyMini.last);
+    expect(handle.media.robotStream).toBeNull();
+    expect(fetchRobotsFromCentralMock).not.toHaveBeenCalled();
+  });
+
+  it('still refuses a page with neither creds nor a robot behind it', async () => {
+    window.location.hash = '';
+    const embed = (await import('./index')) as EmbedModule;
+    await expect(embed.connectToHost()).rejects.toThrow('no creds bundle');
   });
 });

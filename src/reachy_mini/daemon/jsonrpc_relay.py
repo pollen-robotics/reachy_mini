@@ -474,7 +474,7 @@ class JsonRpcRelay:
         """
         js_app = self._apps.js_installed.get(name)
         if js_app is not None:
-            return (js_app.space_sha or js_app.sha256)[:7]
+            return (js_app.space_sha or js_app.sha256 or js_app.site or "")[:7]
         site_packages = local_common_venv.get_app_site_packages(
             name, self._apps.wireless_version, self._apps.desktop_app_daemon
         )
@@ -874,8 +874,9 @@ def _installed_dict(app: AppInfo, lan_host: str | None = None) -> dict[str, Any]
         "custom_app_url": extra.get("custom_app_url"),
         "custom_app_lan_url": _lan_url(extra.get("custom_app_url"), lan_host),
         "kind": "js" if js else "python",
-        # A JS app's robot section: what it runs and may reach.
-        "robot": js["manifest"]["robot"] if js else None,
+        # A JS app's robot section: what it runs and may reach (None for an
+        # app that is a page only).
+        "robot": js["manifest"].get("robot") if js else None,
         "sha256": js["sha256"] if js else None,
     }
 

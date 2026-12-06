@@ -107,9 +107,9 @@ app, with the same JSON-RPC calls:
 
 | Call | What it does for a JS app |
 |---|---|
-| `apps.install_space {space_id}` | Fetches `reachy_mini.json` and its `entry` from the Space's site (what it serves, so a Vite build's output) and keeps both on the robot. Runs as a job, like a Python install |
-| `apps.list_installed` | Lists it with `kind: "js"` and its `robot` section (what it may reach) |
-| `apps.start {name}` | Starts the installed module. Started by a client, a `session` app follows that client; started otherwise, it runs until stopped |
+| `apps.install_space {space_id}` | Fetches `reachy_mini.json`, its `entry` and the app's page from the Space's site (what it serves, so a Vite build's output) and keeps them on the robot. Runs as a job, like a Python install |
+| `apps.list_installed` | Lists it with `kind: "js"`, its `robot` section (what it may reach; `null` for a page only) and `custom_app_lan_url`, where its page opens |
+| `apps.start {name}` | Starts the installed module. Started by a client, a `session` app follows that client; started otherwise, it runs until stopped. A page-only app has nothing to start |
 | `apps.check_update` / `apps.update` | Compares with the Space's latest commit; an update fetches what the Space serves now, and keeps the installed version if that fails |
 | `apps.remove {name}` | Uninstalls it |
 | `apps.set_startup {name}` | Starts it when the antennas are touched, with no client |
@@ -117,7 +117,56 @@ app, with the same JSON-RPC calls:
 An installed app keeps the manifest it was installed with: it only gains new
 hosts through an update. Installing a Space whose name is taken by an app from
 another Space fails instead of replacing it. A Space that serves no
-`reachy_mini.json` runs only in the browser and has nothing to install.
+`reachy_mini.json` has nothing to install: build it with the Vite plugin
+(below).
+
+## Open it from the robot, with no phone
+
+An installed app's page is served by the robot itself, so it opens from any
+browser on the robot's network with no internet, no Hugging Face account and
+no mobile app. The SDK's Vite plugin lists the built page in
+`reachy_mini.json`:
+
+```ts
+// vite.config.ts
+import { defineConfig } from 'vite';
+import { reachyMiniSite } from '@pollen-robotics/reachy-mini-sdk/vite';
+
+export default defineConfig({ plugins: [reachyMiniSite()] });
+```
+
+After `vite build`, `dist/reachy_mini.json` keeps its `robot` section (from
+`public/reachy_mini.json`, if the app has one) and gains a `site` section:
+every file of the page with its size and SHA-256. Without a
+`public/reachy_mini.json`, the plugin creates one: the app is then a page only,
+installed and served with no code on the robot. The install downloads exactly
+these files and checks each one against its hash. Hugging Face injects a
+script into every HTML file a Space serves, so the plugin also writes an
+untouched `<file>.html.raw` copy, which the install downloads instead: push
+those too.
+
+Each app's page has a port of its own, from 8100: `http://reachy-mini.local:8100/`.
+An update keeps it (a bookmark keeps working); a removed app's port is never
+given to another app, which would otherwise read what the browser kept for
+the removed one. `apps.list_installed` gives the page's address as
+`custom_app_lan_url`. Served this way, the page needs no change: the host
+shell (`mountHost`) skips sign-in and the robot picker, `connectToHost()` /
+`autoConnect()` connect straight to the robot's daemon (`/ws/client`, the
+data channel's protocol over the robot's network), and `startRobotApp` starts
+the installed app whatever name the page gives it. `readLanConfig()` tells a
+page whether the robot served it.
+
+There is no WebRTC on that path, so the page gets no video or audio streams:
+camera and microphone are the robot module's (`ctx.media`). `/ws/client` has
+no sign-in, so it gives a client what a robot module gets: the robot's
+commands but not the daemon's administration, its app's methods (`app.*`),
+and starting or stopping apps; installing apps stays with the owner. It is
+also all an installed app's page can reach: the daemon refuses it anything
+else (Wi-Fi, updates, HF account, ...), as do the Python apps' web servers.
+
+Set as the startup app (`apps.set_startup`), an installed app with a robot
+module starts on the robot's first wake or an antenna touch, as a Python app
+does, and runs until stopped whatever its `lifetime`.
 
 ## Sandbox
 

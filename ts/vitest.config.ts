@@ -12,6 +12,11 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
-    include: ['host/src/**/*.test.{ts,tsx}', 'lib/**/*.test.ts', 'robot/**/*.test.ts'],
+    include: [
+      'host/src/**/*.test.{ts,tsx}',
+      'lib/**/*.test.ts',
+      'robot/**/*.test.ts',
+      'vite-plugin/**/*.test.ts',
+    ],
   },
 });

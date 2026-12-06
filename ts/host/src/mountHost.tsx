@@ -21,11 +21,17 @@
  *
  * It returns an `unmount()` function for cleanup in tests /
  * Hot-Module-Reload teardown.
+ *
+ * A page the robot serves (an installed app, opened from the robot's
+ * network) needs no shell: no sign-in, no robot to pick. It goes
+ * straight to the app (`embedPath`), which connects to that robot.
  */
+import { readLanConfig } from '@pollen-robotics/reachy-mini-sdk';
 import { StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 import { ReachyHost } from './ReachyHost';
+import { lanAppUrl } from './lib/lanApp';
 import { clearSignedOutFlag, seedDevToken } from './lib/settings';
 import type { ConfigPayload } from './lib/protocol';
 
@@ -82,28 +88,43 @@ export function mountHost(options: MountHostOptions): MountedHost {
     seedDevToken(options.devToken);
   }
 
+  const embedPath = options.embedPath ?? '/?embedded=1';
   const target = resolveTarget(options.target);
   applyAppMeta(options);
+  let root: Root | null = null;
+  let unmounted = false;
+  const render = (): void => {
+    if (unmounted) return;
+    root = createRoot(target);
+    root.render(
+      <StrictMode>
+        <ReachyHost
+          appName={options.appName}
+          appIconUrl={options.appIconUrl}
+          appEmoji={options.appEmoji}
+          enableMicrophone={options.enableMicrophone ?? false}
+          clientId={options.clientId}
+          embedPath={embedPath}
+          hostName={options.hostName ?? 'Reachy Mini'}
+          initialConfig={options.initialConfig}
+        />
+      </StrictMode>,
+    );
+  };
 
-  const root: Root = createRoot(target);
-  root.render(
-    <StrictMode>
-      <ReachyHost
-        appName={options.appName}
-        appIconUrl={options.appIconUrl}
-        appEmoji={options.appEmoji}
-        enableMicrophone={options.enableMicrophone ?? false}
-        clientId={options.clientId}
-        embedPath={options.embedPath ?? '/?embedded=1'}
-        hostName={options.hostName ?? 'Reachy Mini'}
-        initialConfig={options.initialConfig}
-      />
-    </StrictMode>,
-  );
+  void readLanConfig().then((lan) => {
+    if (unmounted) return;
+    const app = lan ? lanAppUrl(embedPath) : null;
+    // Already there: the page's dispatcher sent the app back here (it
+    // enters the app only with creds). Show the shell, don't loop.
+    if (app && app !== window.location.href) window.location.replace(app);
+    else render();
+  });
 
   return {
     unmount() {
-      root.unmount();
+      unmounted = true;
+      root?.unmount();
     },
   };
 }

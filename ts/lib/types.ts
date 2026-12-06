@@ -216,6 +216,11 @@ export interface AutoConnectResult {
     isEmbedded: boolean;
     /** Set when `autoConnect()` short-circuited on an already-streaming session. */
     alreadyStreaming?: boolean;
+    /**
+     * Set when the page was served by the robot and connected straight to its
+     * daemon (`connectLan`); there is no central robot id then (`'local'`).
+     */
+    lan?: boolean;
 }
 
 /** Options for the awaitable motion helpers (`wakeUp`, `gotoSleep`). */

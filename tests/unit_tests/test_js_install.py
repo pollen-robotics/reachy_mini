@@ -1,4 +1,4 @@
-"""Installing a JS app: its robot module, fetched from the Space's site.
+"""Installing a JS app: its robot module and page, fetched from the Space's site.
 
 A local HTTP server stands in for the Space's served site; everything else is
 the real code: fetch, store, AppManager, relay jobs, and (when Deno is
@@ -9,21 +9,25 @@ import asyncio
 import hashlib
 import json
 import logging
+import socket
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, AsyncIterator, Optional
+from typing import Any, AsyncIterator, Iterator, Optional
 
+import aiohttp
 import pytest
 import pytest_asyncio
 from aiohttp import web
 
-from reachy_mini.apps import AppInfo, SourceKind
+from reachy_mini.apps import AppInfo, SourceKind, js_installed
 from reachy_mini.apps import manager as manager_module
 from reachy_mini.apps.js_installed import InstalledJsApp, InstalledJsApps
-from reachy_mini.apps.js_manifest import Lifetime
+from reachy_mini.apps.js_manifest import Lifetime, parse_manifest, parse_site
+from reachy_mini.apps.js_sites import SiteServers
 from reachy_mini.apps.manager import AppManager
 from reachy_mini.apps.sources import app_update_checker, hf_space, js_space
 from reachy_mini.daemon import jsonrpc_relay
+from reachy_mini.daemon.app.startup_app import apply_startup_app
 from reachy_mini.daemon.app_link import AppLinkServer
 from reachy_mini.daemon.jsonrpc_relay import JsonRpcRelay
 from reachy_mini.daemon.robot_app_lock import RobotAppLock
@@ -41,6 +45,12 @@ def _sha(code: str) -> str:
 
 def _manifest(**robot: Any) -> bytes:
     return json.dumps({"manifest_version": 1, "robot": robot}).encode()
+
+
+async def _fetch_robot(space_id: str, sdk: str) -> js_space.RobotModule:
+    """The robot part of an install: the manifest, then the code it names."""
+    doc = await js_space.fetch_manifest(space_id, sdk)
+    return await js_space.fetch_robot_code(space_id, sdk, parse_manifest(doc))
 
 
 class Site:
@@ -145,7 +155,7 @@ async def test_fetch_reads_the_manifest_then_the_entry_it_names(site: Site) -> N
     site.files["reachy_mini.json"] = _manifest(entry="dist/robot.js", net=["a.com"])
     site.files["dist/robot.js"] = ROBOT_V1.encode()
 
-    module = await js_space.fetch_robot_module("someone/demo", "static")
+    module = await _fetch_robot("someone/demo", "static")
 
     assert module.code == ROBOT_V1
     assert module.sha256 == _sha(ROBOT_V1)
@@ -155,12 +165,12 @@ async def test_fetch_reads_the_manifest_then_the_entry_it_names(site: Site) -> N
 
 @pytest.mark.parametrize("spa_fallback", [False, True])
 @pytest.mark.asyncio
-async def test_a_space_without_manifest_has_no_robot_module(
+async def test_a_space_without_manifest_has_nothing_to_install(
     site: Site, spa_fallback: bool
 ) -> None:
     site.spa_fallback = spa_fallback
-    with pytest.raises(js_space.NoRobotModule):
-        await js_space.fetch_robot_module("someone/demo", "static")
+    with pytest.raises(js_space.NoManifest):
+        await js_space.fetch_manifest("someone/demo", "static")
 
 
 @pytest.mark.asyncio
@@ -168,7 +178,7 @@ async def test_a_page_served_for_the_entry_is_not_the_entry(site: Site) -> None:
     site.spa_fallback = True
     site.files["reachy_mini.json"] = _manifest()
     with pytest.raises(ValueError, match="does not serve"):
-        await js_space.fetch_robot_module("someone/demo", "static")
+        await _fetch_robot("someone/demo", "static")
 
 
 @pytest.mark.parametrize(
@@ -201,7 +211,7 @@ async def test_fetch_refuses(
     monkeypatch.setattr(js_space, "MAX_BUNDLE_BYTES", 1024)
     site.files.update(files)
     with pytest.raises(error, match=match):
-        await js_space.fetch_robot_module("someone/demo", "static")
+        await _fetch_robot("someone/demo", "static")
 
 
 # ------------------------------------------------------------- the store
@@ -274,6 +284,115 @@ def test_store_refuses_bad_names(tmp_path: Path, name: str) -> None:
     assert store.get(name) is None
     with pytest.raises(ValueError):
         store.save(_installed(name, ROBOT_V1), ROBOT_V1)
+
+
+def _page(files: dict[str, bytes]) -> dict[str, Any]:
+    """A manifest's ``site`` section, as the SDK's Vite plugin writes it."""
+    return {
+        "files": [
+            {"path": p, "sha256": hashlib.sha256(b).hexdigest(), "size": len(b)}
+            for p, b in files.items()
+        ]
+    }
+
+
+def _page_app(store: InstalledJsApps, name: str, body: bytes) -> InstalledJsApp:
+    site = parse_site({"manifest_version": 1, "site": _page({"index.html": body})})
+    assert site is not None
+    staged = store.stage_site()
+    (staged / "index.html").write_bytes(body)
+    app = InstalledJsApp(
+        name=name,
+        space_id=f"someone/{name}",
+        space_sha=None,
+        sha256=None,
+        manifest={"manifest_version": 1, "site": site.to_dict()},
+        site=site.site_id,
+        port=store.reserve_port(name),
+    )
+    store.save(app, None, staged)
+    return app
+
+
+@pytest.mark.parametrize(
+    "section, match",
+    [
+        ({}, "'files' list"),
+        ({"files": []}, "no index.html"),
+        (_page({"index.html": b"", "../up": b""}), "invalid site path"),
+        (_page({"index.html": b"", ".env": b""}), "invalid site path"),
+        (_page({"index.html": b"", "assets/": b""}), "invalid site path"),
+        (
+            {"files": [{"path": "index.html", "sha256": "x", "size": 0}]},
+            "invalid sha256",
+        ),
+        (
+            {"files": [{"path": "index.html", "sha256": "0" * 64, "size": -1}]},
+            "invalid size",
+        ),
+        (
+            {"files": _page({"index.html": b""})["files"] * 2},
+            "listed twice",
+        ),
+        (
+            {"files": [{**_page({"index.html": b""})["files"][0], "source": "../x"}]},
+            "invalid source",
+        ),
+    ],
+)
+def test_a_site_section_is_checked(section: dict[str, Any], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        parse_site({"manifest_version": 1, "site": section})
+
+
+def test_a_page_is_the_same_site_in_any_order() -> None:
+    files = {"index.html": b"i", "a.js": b"a"}
+    one = parse_site({"manifest_version": 1, "site": _page(files)})
+    other = _page(files)
+    other["files"].reverse()
+    two = parse_site({"manifest_version": 1, "site": other})
+    assert one is not None and two is not None and one.site_id == two.site_id
+
+
+def test_store_keeps_pages_each_on_its_own_port(tmp_path: Path) -> None:
+    first = js_installed.FIRST_SITE_PORT
+    store = InstalledJsApps(tmp_path)
+    a = _page_app(store, "a", b"a")
+    b = _page_app(store, "b", b"b")
+    assert (a.port, b.port) == (first, first + 1)
+    assert store.site_dir(a.site or "").joinpath("index.html").read_bytes() == b"a"
+    # Its own port, kept across updates (a bookmark keeps working).
+    assert store.reserve_port("b") == first + 1
+    assert store.remove("a")
+    # Never handed out again: browsers keep a removed app's storage by origin.
+    assert store.reserve_port("c") == first + 2
+    assert InstalledJsApps(tmp_path).reserve_port("d") == first + 3
+    # What the daemon's guard counts as an app's page: a removed one's too.
+    assert js_installed.page_ports(tmp_path) == range(first, first + 4)
+    assert js_installed.page_ports(tmp_path / "none") == range(first, first)
+
+
+def test_an_install_without_a_ports_file_gets_one(tmp_path: Path) -> None:
+    store = InstalledJsApps(tmp_path)
+    a = _page_app(store, "a", b"a")
+    (tmp_path / "ports.json").unlink()
+    assert js_installed.page_ports(tmp_path) == range(a.port or 0, a.port or 0)
+    # Its next update records its port, which the guard then knows.
+    assert store.reserve_port("a") == a.port
+    assert a.port in js_installed.page_ports(tmp_path)
+
+
+def test_a_download_survives_other_installs_and_removals(tmp_path: Path) -> None:
+    store = InstalledJsApps(tmp_path)
+    staged = store.stage_site()
+    (staged / "index.html").write_bytes(b"in flight")
+    _page_app(store, "a", b"a")
+    assert store.remove("a")
+    assert (staged / "index.html").is_file()
+    assert list((tmp_path / "sites").iterdir()) == []
+    # What a daemon that died mid-download left, discarded at startup.
+    store.discard_staged()
+    assert not staged.exists()
 
 
 # ----------------------------------------------------------- the manager
@@ -356,10 +475,14 @@ async def test_a_failed_update_keeps_the_installed_app(
 
 
 @pytest.mark.asyncio
-async def test_a_browser_only_js_app_has_nothing_to_install(
+async def test_a_space_built_without_the_plugin_has_nothing_to_install(
     site: Site, manager: AppManager
 ) -> None:
-    with pytest.raises(RuntimeError, match="runs only in the browser"):
+    with pytest.raises(RuntimeError, match="Vite plugin"):
+        await manager.install_new_app(_space(), LOG)
+    # A manifest with neither a robot module nor a page.
+    site.files["reachy_mini.json"] = b'{"manifest_version": 1}'
+    with pytest.raises(RuntimeError, match="Vite plugin"):
         await manager.install_new_app(_space(), LOG)
     assert manager.js_installed.list_apps() == []
 
@@ -630,3 +753,183 @@ async def test_real_runtime_installed_apps_keep_their_own_storage(
         assert await run("a", "app.get", {"k": "key"}) is None
     finally:
         await link.stop()
+
+
+# -------------------------------------------------------------- the page
+
+INDEX = b"<!doctype html><script type=module src=/assets/app.js></script>"
+APP_JS = b"console.log('hi')"
+
+
+def _serve_page(
+    site: Site, files: dict[str, bytes], robot: Optional[dict[str, Any]] = None
+) -> None:
+    doc: dict[str, Any] = {"manifest_version": 1, "site": _page(files)}
+    if robot is not None:
+        doc["robot"] = robot
+    site.files["reachy_mini.json"] = json.dumps(doc).encode()
+    site.files.update(files)
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port: int = s.getsockname()[1]
+        return port
+
+
+@pytest.fixture
+def pages(manager: AppManager, monkeypatch: pytest.MonkeyPatch) -> Iterator[AppManager]:
+    """The manager, serving installed pages on loopback."""
+    monkeypatch.setattr(js_installed, "FIRST_SITE_PORT", _free_port())
+    manager.js_pages = SiteServers("127.0.0.1", daemon_port=8000)
+    yield manager
+    manager.js_pages.stop_all()
+
+
+async def _get(url: str, **headers: str) -> tuple[int, dict[str, str], bytes]:
+    async with aiohttp.ClientSession() as http:
+        async with http.get(url, headers=headers) as r:
+            return r.status, dict(r.headers), await r.read()
+
+
+@pytest.mark.asyncio
+async def test_fetch_site_checks_every_file(site: Site, tmp_path: Path) -> None:
+    _serve_page(site, {"index.html": INDEX, "assets/app.js": APP_JS})
+    page = parse_site(json.loads(site.files["reachy_mini.json"]))  # type: ignore[arg-type]
+    assert page is not None
+
+    await js_space.fetch_site("someone/demo", "static", page, tmp_path / "ok")
+    assert (tmp_path / "ok" / "assets" / "app.js").read_bytes() == APP_JS
+
+    site.files["assets/app.js"] = b"tampered"
+    with pytest.raises(ValueError, match="not the file"):
+        await js_space.fetch_site("someone/demo", "static", page, tmp_path / "bad")
+    del site.files["assets/app.js"]
+    with pytest.raises(ValueError, match="does not serve"):
+        await js_space.fetch_site("someone/demo", "static", page, tmp_path / "bad")
+
+
+@pytest.mark.asyncio
+async def test_the_robot_serves_an_installed_page(
+    site: Site, pages: AppManager
+) -> None:
+    _serve_page(site, {"index.html": INDEX, "assets/app.js": APP_JS})
+    await pages.install_new_app(_space(), LOG)
+
+    app = pages.js_installed.get("demo")
+    assert app is not None and app.sha256 is None
+    base = f"http://127.0.0.1:{app.port}/"
+    info = (await pages.list_available_apps(SourceKind.INSTALLED))[0]
+    assert info.extra["custom_app_url"] == base
+
+    status, headers, body = await _get(base)
+    assert (status, body) == (200, INDEX)
+    assert headers["Content-Type"].startswith("text/html")
+    assert headers["Cache-Control"] == "no-cache"
+    status, headers, body = await _get(base + "assets/app.js")
+    assert (status, body, headers["Content-Type"]) == (200, APP_JS, "text/javascript")
+    # Only the files the manifest lists, which the install checked.
+    assert (await _get(base + "reachy_mini.json"))[0] == 404
+    # Where the page finds the daemon, with no HF account or relay.
+    status, _, body = await _get(base + "__reachy_mini__/lan.json")
+    assert json.loads(body) == {
+        "app": "demo",
+        "client": "ws://127.0.0.1:8000/ws/client",
+    }
+    # A DNS-rebinding page arrives under its own name.
+    assert (await _get(base, Host="evil.example"))[0] == 421
+
+    # A page only: nothing to run on the robot.
+    with pytest.raises(RuntimeError, match="page only"):
+        await pages.start_app("demo")
+
+    # Malformed Host header: refused, not a crash.
+    assert (await _get(base, Host="[::1"))[0] == 400
+
+    # Advertised only where it is served; a restarted daemon serves it again.
+    pages.js_pages.stop_all()
+    info = (await pages.list_available_apps(SourceKind.INSTALLED))[0]
+    assert info.extra["custom_app_url"] is None
+    await pages.serve_js_pages()
+    assert (await _get(base))[0] == 200
+
+    await pages.remove_app("demo", LOG)
+    assert pages.js_pages.serving() == []
+    with pytest.raises(aiohttp.ClientConnectionError):
+        await _get(base)
+
+
+@pytest.mark.asyncio
+async def test_html_comes_from_its_unaltered_copy(
+    site: Site, pages: AppManager
+) -> None:
+    doc: dict[str, Any] = {"manifest_version": 1, "site": _page({"index.html": INDEX})}
+    doc["site"]["files"][0]["source"] = "index.html.raw"
+    site.files["reachy_mini.json"] = json.dumps(doc).encode()
+    # What HF serves of every HTML page: with its own script injected.
+    site.files["index.html"] = b"<script>window.huggingface={}</script>" + INDEX
+    site.files["index.html.raw"] = INDEX
+
+    await pages.install_new_app(_space(), LOG)
+
+    app = pages.js_installed.get("demo")
+    assert app is not None
+    base = f"http://127.0.0.1:{app.port}/"
+    assert (await _get(base))[2] == INDEX
+    # The copy is how the page is fetched, not part of it.
+    assert (await _get(base + "index.html.raw"))[0] == 404
+
+
+@pytest.mark.asyncio
+async def test_a_page_only_app_cannot_be_the_startup_app(
+    site: Site, pages: AppManager
+) -> None:
+    _serve_page(site, {"index.html": INDEX})
+    await pages.install_new_app(_space(), LOG)
+    daemon = SimpleNamespace(startup_app_lock=asyncio.Lock())
+    with pytest.raises(ValueError, match="page only"):
+        await apply_startup_app(pages, daemon, "demo")  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_an_update_replaces_the_page_on_the_same_port(
+    site: Site, pages: AppManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    robot = {"lifetime": "resident"}
+    _serve_page(site, {"index.html": b"v1"}, robot=robot)
+    site.files["robot.js"] = ROBOT_V1.encode()
+    await pages.install_new_app(_space(), LOG)
+    first = pages.js_installed.get("demo")
+    assert first is not None and first.sha256 == _sha(ROBOT_V1) and first.site
+
+    async def resolve(space_id: str) -> AppInfo:
+        return _space(sha="b" * 40)
+
+    monkeypatch.setattr(hf_space, "get_installable_app_info", resolve)
+    # The same page is not downloaded again.
+    del site.files["index.html"]
+    await pages.update_app("demo", LOG)
+
+    _serve_page(site, {"index.html": b"v2"}, robot=robot)
+    await pages.update_app("demo", LOG)
+    app = pages.js_installed.get("demo")
+    assert app is not None and app.port == first.port and app.site != first.site
+    assert (await _get(f"http://127.0.0.1:{app.port}/"))[2] == b"v2"
+    sites = pages.js_installed.root / "sites"
+    assert [d.name for d in sites.iterdir()] == [app.site]
+
+
+@pytest.mark.asyncio
+async def test_a_page_unlike_its_manifest_is_not_installed(
+    site: Site, pages: AppManager
+) -> None:
+    _serve_page(site, {"index.html": INDEX, "assets/app.js": APP_JS})
+    site.files["assets/app.js"] = b"tampered"
+    with pytest.raises(ValueError, match="not the file"):
+        await pages.install_new_app(_space(), LOG)
+    assert pages.js_installed.list_apps() == []
+    root = pages.js_installed.root
+    assert not (root / "sites").exists()
+    assert list((root / "staging").iterdir()) == []
+    assert pages.js_pages.serving() == []

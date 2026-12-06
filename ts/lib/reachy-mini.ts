@@ -9,7 +9,7 @@ import {
     oauthLoginUrl,
 } from '@huggingface/hub';
 
-import { openLocalLink } from './local-link.js';
+import { openLocalLink, readLanConfig } from './local-link.js';
 import type { CommandChannel } from './local-link.js';
 import { createLogger } from './logger.js';
 import { degToRad, rpyToMatrix } from './math.js';
@@ -659,6 +659,18 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
                 isEmbedded: this.isEmbedded,
                 alreadyStreaming: true,
             };
+        }
+
+        // A page served by the robot itself: straight to its daemon, with
+        // no HF account, central relay or robot to pick.
+        const lan = token ? null : await readLanConfig();
+        if (lan) {
+            await this.connectLan(lan.client);
+            if (wakeOnConnect) {
+                try { await this.ensureAwake(); }
+                catch (e) { log.warn('autoConnect: ensureAwake failed:', e); }
+            }
+            return { robotId: this._selectedRobotId!, robotName: null, isEmbedded: false, lan: true };
         }
 
         const _prevAutoStartFromUrl = this._autoStartFromUrl;

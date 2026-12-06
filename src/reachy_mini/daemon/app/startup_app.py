@@ -381,8 +381,12 @@ async def apply_startup_app(
     async with daemon.startup_app_lock:
         if name:
             installed = await app_manager.list_available_apps(SourceKind.INSTALLED)
-            if not any(a.name == name for a in installed):
+            app = next((a for a in installed if a.name == name), None)
+            if app is None:
                 raise ValueError(f"App '{name}' is not installed")
+            js = app.extra.get("js")
+            if isinstance(js, dict) and js.get("sha256") is None:
+                raise ValueError(f"App '{name}' is a page only, with nothing to start")
         startup_app_config.set_startup_app(name)
         daemon.startup_app_watcher_task = await rearm_startup_app_watcher(
             app_manager, daemon, name, daemon.startup_app_watcher_task

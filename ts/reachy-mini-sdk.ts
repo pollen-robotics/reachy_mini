@@ -85,6 +85,8 @@ export type {
  *  package.json. Also reachable as `ReachyMini.version` / a live
  *  instance's `.sdkVersion`. */
 export { SDK_VERSION } from './lib/version.js';
+export { LAN_CONFIG_PATH, readLanConfig } from './lib/local-link.js';
+export type { LanConfig } from './lib/local-link.js';
 /** Leveled console logging. Default level `info` (lifecycle only);
  *  `setLogLevel('debug')` — or `localStorage.setItem('reachy-log',
  *  'debug')` + reload — turns on per-message traffic. */

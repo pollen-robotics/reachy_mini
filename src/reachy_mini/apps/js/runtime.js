@@ -8,6 +8,26 @@ var oauthHandleRedirectIfPresent = async () => false;
 var oauthLoginUrl = async () => unavailable();
 
 // lib/local-link.ts
+var LAN_CONFIG_PATH = "/__reachy_mini__/lan.json";
+async function readLanConfig(timeoutMs = 2e3) {
+  if (typeof location === "undefined" || location.protocol !== "http:") return null;
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), timeoutMs);
+  try {
+    const res = await fetch(LAN_CONFIG_PATH, { cache: "no-store", signal: abort.signal });
+    if (!res.ok || !(res.headers.get("content-type") ?? "").includes("application/json")) {
+      return null;
+    }
+    const doc = await res.json();
+    if (typeof doc?.app === "string" && typeof doc.client === "string" && /^wss?:\/\//.test(doc.client)) {
+      return { app: doc.app, client: doc.client };
+    }
+  } catch {
+  } finally {
+    clearTimeout(timer);
+  }
+  return null;
+}
 function openLocalLink(url, handlers) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
@@ -1399,6 +1419,18 @@ var ReachyMini = class extends EventTarget {
         isEmbedded: this.isEmbedded,
         alreadyStreaming: true
       };
+    }
+    const lan = token ? null : await readLanConfig();
+    if (lan) {
+      await this.connectLan(lan.client);
+      if (wakeOnConnect) {
+        try {
+          await this.ensureAwake();
+        } catch (e) {
+          log3.warn("autoConnect: ensureAwake failed:", e);
+        }
+      }
+      return { robotId: this._selectedRobotId, robotName: null, isEmbedded: false, lan: true };
     }
     const _prevAutoStartFromUrl = this._autoStartFromUrl;
     this._autoStartFromUrl = false;
@@ -3459,6 +3491,7 @@ var RobotRuntime = class {
     if (url.pathname !== "/rpc" || req.headers.get("upgrade") !== "websocket") {
       return new Response("not found", { status: 404 });
     }
+    if (req.headers.has("origin")) return new Response("forbidden", { status: 403 });
     const { socket, response } = Deno.upgradeWebSocket(req);
     socket.onopen = () => this.sockets.add(socket);
     socket.onclose = () => this.sockets.delete(socket);

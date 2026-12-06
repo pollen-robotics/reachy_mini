@@ -11,6 +11,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { LAN_CONFIG_PATH, readLanConfig } from './local-link.js';
 import { ReachyMini } from './reachy-mini.js';
 
 class FakeWebSocket {
@@ -153,5 +154,49 @@ describe('connectLan', () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+});
+
+describe('a page the robot served', () => {
+    const LAN = { app: 'demo', client: 'ws://192.168.1.95:8000/ws/client' };
+
+    function serve(body: string, type = 'application/json') {
+        const fetch = vi.fn(async (_url: string) => new Response(body, { headers: { 'content-type': type } }));
+        vi.stubGlobal('fetch', fetch);
+        return fetch;
+    }
+
+    it('learns where its daemon is', async () => {
+        const fetch = serve(JSON.stringify(LAN));
+        expect(await readLanConfig()).toEqual(LAN);
+        expect(fetch.mock.calls[0]![0]).toBe(LAN_CONFIG_PATH);
+    });
+
+    it('is not a robot page anywhere else', async () => {
+        // A dev server or a Space's single-page fallback: the page itself.
+        serve('<!doctype html>', 'text/html');
+        expect(await readLanConfig()).toBeNull();
+        serve(JSON.stringify({ ...LAN, client: 'javascript:alert(1)' }));
+        expect(await readLanConfig()).toBeNull();
+        vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('offline'); }));
+        expect(await readLanConfig()).toBeNull();
+        // Over https (a Space), not even a request.
+        const fetch = serve(JSON.stringify(LAN));
+        vi.stubGlobal('location', { protocol: 'https:' });
+        expect(await readLanConfig()).toBeNull();
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('autoConnect goes straight to the daemon, with no account or robot to pick', async () => {
+        serve(JSON.stringify(LAN));
+        const r = new ReachyMini();
+        const authenticate = vi.spyOn(r, 'authenticate');
+
+        const result = await r.autoConnect({ wakeOnConnect: false });
+
+        expect(result).toEqual({ robotId: 'local', robotName: null, isEmbedded: false, lan: true });
+        expect(FakeWebSocket.last!.url).toBe(LAN.client);
+        expect(r.state).toBe('streaming');
+        expect(authenticate).not.toHaveBeenCalled();
     });
 });
