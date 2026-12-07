@@ -87,6 +87,15 @@ _POSE_HISTORY_EDGE_S = 0.05
 _POSE_HISTORY_MAX_GAP_S = 0.1
 # Warn once when this many consecutive frames lack a capture-time orientation.
 _UNTIMED_FRAMES_WARNING = 30
+# Camera lag: a frame's timestamp comes about 12 ms after the moment the
+# picture actually shows, so capture times are moved back by this amount.
+# Measured on a Reachy Mini Wireless (1280x720 stream): a person sat still while
+# the head swung by itself at up to ~150 deg/s, with tracking at a very low
+# weight so the detector kept running. Every frame placed the person ahead in
+# the turning direction by 1.2-1.4 deg per 100 deg/s of head speed, i.e. a
+# 12-14 ms timing error, over five runs in normal and dim light alike. With
+# this correction the drift measured 0.05 deg per 100 deg/s.
+_CAPTURE_TIME_LAG_S = 0.012
 
 
 class _RateGate:
@@ -313,7 +322,7 @@ class _DetectionWorker:
         captured = self._frame_timestamp_lookup(offset)
         if captured is None or captured > time.monotonic():
             return None
-        return captured
+        return captured - _CAPTURE_TIME_LAG_S
 
     def _capture_time_head_pose(self, captured: float) -> NDArray[np.float64] | None:
         """Return the head pose at ``captured``, or None if not in the history."""

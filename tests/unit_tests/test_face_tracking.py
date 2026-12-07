@@ -490,7 +490,7 @@ def test_worker_projects_from_the_capture_time_head_pose() -> None:
     arrival[:3, :3] = _yaw(20.0)
 
     frame_time = worker._frame_capture_time(SimpleNamespace(offset=7))
-    assert frame_time == captured
+    assert frame_time == pytest.approx(captured - face_tracking._CAPTURE_TIME_LAG_S)
     use, head_pose = worker._frame_head_pose(frame_time, arrival)
     assert use and head_pose is not None
     worker._process_detections([_CENTERED_FACE], 101, 101, _K, _D, head_pose)
@@ -513,7 +513,19 @@ def test_frame_capture_time_rejects_unusable_stamps() -> None:
     assert worker._frame_capture_time(SimpleNamespace(offset=none_offset)) is None
     assert worker._frame_capture_time(SimpleNamespace(offset=1)) is None
     assert worker._frame_capture_time(SimpleNamespace(offset=3)) is None
-    assert worker._frame_capture_time(SimpleNamespace(offset=2)) == now - 0.1
+    assert worker._frame_capture_time(SimpleNamespace(offset=2)) == pytest.approx(
+        now - 0.1 - face_tracking._CAPTURE_TIME_LAG_S
+    )
+
+
+def test_capture_time_is_moved_back_by_the_measured_camera_lag() -> None:
+    """The picture shows the scene about 12 ms before the camera's stamp."""
+    now = time.monotonic()
+    worker, _, _ = _timed_worker({4: now - 0.2})
+    assert face_tracking._CAPTURE_TIME_LAG_S == pytest.approx(0.012)
+    assert worker._frame_capture_time(SimpleNamespace(offset=4)) == pytest.approx(
+        now - 0.212
+    )
 
 
 def test_untimed_frames_use_the_arrival_pose_until_capture_times_work(
