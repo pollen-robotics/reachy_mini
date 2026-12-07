@@ -1,9 +1,34 @@
-"""Face tracking: a YuNet detector thread feeding the daemon the latest observation."""
+"""Face tracking: a detector thread publishing the absolute head orientation to aim at.
+
+Detection runs in a low-priority daemon thread. Its cost is bounded by a
+wall-clock rate cap (``_DETECTION_FPS``) applied before the frame copy and the
+inference, so a faster camera feed cannot drag it up; the inference itself
+runs in onnxruntime with the GIL released. The exchange with the daemon is
+two "latest value" attributes on ``FaceTracker``, deliberately without
+timestamps or queues; each is replaced whole, never mutated, so a reader sees
+the old value or the new one:
+
+- daemon -> detector: the current head orientation (a 3x3 rotation), so the
+  detector can turn a face pixel into an *absolute* target orientation in the
+  robot frame;
+- detector -> daemon: "looking at the face means this absolute head
+  orientation" (plus the normalized face position as telemetry for
+  ``get_tracked_face``).
+
+Both carry plain rotation matrices, so the detector needs no Euler
+conversion and no rotation library; the daemon converts the target to angles
+for its servo.
+
+The daemon treats the latest published target as where the person is *now* and
+servos toward it with a small bounded step per control tick. Re-applying a
+stale absolute target converges toward it and stops; this is what makes the
+no-timestamp design safe (a stale *delta* would instead be integrated over and
+over and overshoot).
+"""
 
 import logging
 import os
 import platform
-import queue
 import threading
 import time
 from dataclasses import dataclass
@@ -16,6 +41,7 @@ from reachy_mini.media.camera_constants import CameraSpecs
 from reachy_mini.media.camera_utils import intrinsics_for_size
 from reachy_mini.utils.daemon import CAMERA_PIPE_NAME, CAMERA_SOCKET_PATH
 from reachy_mini.vision.face_detector import Face, FaceDetector
+from reachy_mini.vision.look_at import look_at_image_pose
 
 gi.require_version("Gst", "1.0")
 gi.require_version("GstApp", "1.0")
@@ -27,54 +53,59 @@ logger = logging.getLogger(__name__)
 # Detector input width; smaller trades recall for CPU.
 _TRACKING_WIDTH = 320
 
-
-@dataclass
-class FaceObservation:
-    """A face target in ``set_tracking_face`` form (face center normalized to [-1, 1])."""
-
-    center: tuple[float, float] | None
-    roll: float | None
-    width: int
-    height: int
-    camera_matrix: NDArray[np.float64]
-    distortion: NDArray[np.float64]
-    timestamp: float
+# The detector's own detection-rate cap. The local IPC feed is itself capped at
+# 10 FPS today, so this is redundant until the feed rate becomes configurable
+# (https://github.com/pollen-robotics/reachy_mini/issues/1263); at that point
+# this constant should read the configured rate instead of being hardcoded.
+_DETECTION_FPS = 10
 
 
-class _AdaptiveCenterFilter:
-    """Internal face-center smoother with fixed tracking parameters."""
+class _RateGate:
+    """Time-based frame gate allowing at most ``fps`` detections per second.
 
-    _ALPHA = 0.3
-    _FAST_ALPHA = 0.6
-    _MOVEMENT_THRESHOLD = 0.15
-    _DEAD_ZONE = 0.02
+    The cap must live here, in the consumer loop, not in a GStreamer
+    ``videorate``: buffers cross the unixfd IPC boundary with PTS 0 (verified
+    on wireless hardware), so any timestamp-based dropping passes the first
+    frame and then drops every one after it, silently disabling tracking.
+    """
 
-    def __init__(self) -> None:
-        self._value: NDArray[np.float64] | None = None
-        self._previous_input: NDArray[np.float64] | None = None
+    def __init__(self, fps: float) -> None:
+        self._interval = 1.0 / fps
+        self._next: float | None = None
 
-    def update(self, center: tuple[float, float]) -> tuple[float, float]:
-        """Consume one raw center and return the filtered center."""
-        current = np.asarray(center, dtype=np.float64)
-        if self._value is None or self._previous_input is None:
-            self._value = current.copy()
-            self._previous_input = current.copy()
-            return center
+    def ready(self, now: float) -> bool:
+        """Whether a frame arriving at ``now`` should be processed."""
+        if self._next is None:
+            self._next = now + self._interval
+            return True
+        # Quarter-interval tolerance so feed jitter at exactly the cap rate
+        # does not drop every other frame.
+        if now < self._next - 0.25 * self._interval:
+            return False
+        # Advance by whole intervals so a fast feed settles at the cap and a
+        # slow feed passes straight through.
+        self._next = max(self._next + self._interval, now)
+        return True
 
-        movement = float(np.linalg.norm(current - self._previous_input))
-        self._previous_input = current.copy()
-        delta = current - self._value
-        if float(np.linalg.norm(delta)) < self._DEAD_ZONE:
-            return (float(self._value[0]), float(self._value[1]))
 
-        alpha = self._FAST_ALPHA if movement > self._MOVEMENT_THRESHOLD else self._ALPHA
-        self._value += alpha * delta
-        return (float(self._value[0]), float(self._value[1]))
+@dataclass(frozen=True)
+class TrackingTarget:
+    """One published aim target: absolute head orientation plus face telemetry.
 
-    def reset(self) -> None:
-        """Forget filter history so the next observation is accepted immediately."""
-        self._value = None
-        self._previous_input = None
+    ``seq`` increments on every processed frame; the daemon uses it to tell a
+    fresh publication from the previous one. ``rotation`` is the 3x3 world
+    orientation the head should take to look at the face (identity on a
+    miss). ``x``/``y``/``face_roll`` are telemetry for ``get_tracked_face``
+    (normalized face center in [-1, 1] and the eye-line roll), None when no
+    face is detected.
+    """
+
+    seq: int
+    detected: bool
+    rotation: NDArray[np.float64]
+    x: float | None
+    y: float | None
+    face_roll: float | None
 
 
 def _area(face: Face) -> float:
@@ -140,90 +171,51 @@ class Tracker:
         return self._center is not None
 
 
-def to_observation(
-    face: Face | None,
-    width: int,
-    height: int,
-    camera_matrix: NDArray[np.float64],
-    distortion: NDArray[np.float64],
-    timestamp: float,
-) -> FaceObservation:
-    """Reduce the tracked face (or its absence) to one normalized observation."""
-    if face is None:
-        return FaceObservation(
-            None, None, width, height, camera_matrix, distortion, timestamp
-        )
-    roll = float(
-        np.arctan2(
-            face.left_eye[1] - face.right_eye[1],
-            face.left_eye[0] - face.right_eye[0],
-        )
-    )
-    return FaceObservation(
-        _center(face, width, height),
-        roll,
-        width,
-        height,
-        camera_matrix,
-        distortion,
-        timestamp,
-    )
+class _DetectionWorker:
+    """Detector-side pipeline, detection, selection, and target publication."""
 
-
-class FaceTracker:
-    """Run the face detector in a daemon thread and expose the latest observation."""
-
-    # How long stop() waits for the detector thread before giving up on it.
-    STOP_JOIN_TIMEOUT_S = 2.0
-
-    def __init__(self) -> None:
-        """Initialize the tracker; no thread is started until ``start``."""
-        self._thread: threading.Thread | None = None
-        self._stop = threading.Event()
-        self._active = threading.Event()
-        self._observations: queue.SimpleQueue[FaceObservation] = queue.SimpleQueue()
+    def __init__(
+        self,
+        camera_specs: CameraSpecs,
+        tracker: "FaceTracker",
+        active: threading.Event,
+        stop: threading.Event,
+    ) -> None:
+        """Wire the worker to its camera specs, tracker, and control events."""
+        self._camera_specs = camera_specs
+        self._tracker = tracker
+        self._active = active
+        self._stop = stop
         self._selector = Tracker()
-        self._center_filter = _AdaptiveCenterFilter()
+        self._seq = 0
 
-    def start(self, camera_specs: CameraSpecs) -> None:
-        """Start the detector thread if it is not already running."""
-        if self._thread is not None and self._thread.is_alive():
-            return
-        self._stop.clear()
-        # Drop observations left over from a previous run.
-        self._observations = queue.SimpleQueue()
-        self._selector = Tracker()
-        self._center_filter.reset()
-        self._thread = threading.Thread(
-            target=self._run, args=(camera_specs,), daemon=True, name="face-tracker"
+    def _current_head_pose(self) -> NDArray[np.float64] | None:
+        """Return the daemon's last published head pose, or None if none yet."""
+        rotation = self._tracker._head_rotation
+        if rotation is None:
+            return None
+        pose = np.eye(4, dtype=np.float64)
+        pose[:3, :3] = rotation
+        return pose
+
+    def _publish(
+        self,
+        detected: bool,
+        rotation: NDArray[np.float64] | None = None,
+        x: float | None = None,
+        y: float | None = None,
+        face_roll: float | None = None,
+    ) -> None:
+        """Publish one target (latest value wins)."""
+        self._seq += 1
+        self._tracker._target = TrackingTarget(
+            seq=self._seq,
+            detected=detected,
+            rotation=np.eye(3) if rotation is None else rotation,
+            x=x,
+            y=y,
+            face_roll=face_roll,
         )
-        self._thread.start()
-
-    def set_active(self, active: bool) -> None:
-        """Pause or resume detection; a paused tracker disconnects from the camera feed."""
-        if active:
-            self._active.set()
-        else:
-            self._active.clear()
-
-    def latest(self) -> FaceObservation | None:
-        """Return the most recent observation, draining any backlog."""
-        obs: FaceObservation | None = None
-        while not self._observations.empty():
-            obs = self._observations.get_nowait()
-        return obs
-
-    def stop(self) -> None:
-        """Stop the detector thread."""
-        self._stop.set()
-        if self._thread is None:
-            return
-        self._thread.join(timeout=self.STOP_JOIN_TIMEOUT_S)
-        if self._thread.is_alive():
-            # Keep the handle: forgetting a live thread lets start() clear its stop flag and double-run.
-            logger.warning("Face tracker thread did not stop in time.")
-        else:
-            self._thread = None
 
     def _process_detections(
         self,
@@ -232,23 +224,49 @@ class FaceTracker:
         height: int,
         camera_matrix: NDArray[np.float64],
         distortion: NDArray[np.float64],
-        timestamp: float,
+        head_pose: NDArray[np.float64] | None = None,
     ) -> None:
-        """Select, filter, and emit one observation from a detection frame."""
-        face = self._selector.select(faces, width, height)
-        if face is None and not self._selector.has_target:
-            self._center_filter.reset()
-        observation = to_observation(
-            face, width, height, camera_matrix, distortion, timestamp
-        )
-        if observation.center is not None:
-            observation.center = self._center_filter.update(observation.center)
-        self._observations.put(observation)
+        """Select a face and publish the absolute head orientation that aims at it.
 
-    def _run(self, camera_specs: CameraSpecs) -> None:
-        # Lowest priority (Linux-only per-thread nice) so the detector yields CPU to the rest of the daemon.
-        if platform.system() == "Linux":
-            os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
+        ``head_pose`` is the daemon's head orientation sampled when the frame
+        arrived (before inference), the closest we get to capture time without
+        timestamps; it defaults to the latest published pose.
+        """
+        face = self._selector.select(faces, width, height)
+        if face is None:
+            self._publish(detected=False)
+            return
+        if head_pose is None:
+            head_pose = self._current_head_pose()
+        if head_pose is None:
+            # The daemon has not published its head pose yet; without it a
+            # pixel cannot become an absolute angle, so report a miss.
+            self._publish(detected=False)
+            return
+        target_pose = look_at_image_pose(
+            u=face.nose[0],
+            v=face.nose[1],
+            K=camera_matrix,
+            D=distortion,
+            T_world_head=head_pose,
+        )
+        face_roll = float(
+            np.arctan2(
+                face.left_eye[1] - face.right_eye[1],
+                face.left_eye[0] - face.right_eye[0],
+            )
+        )
+        x, y = _center(face, width, height)
+        self._publish(
+            detected=True,
+            rotation=target_pose[:3, :3],
+            x=x,
+            y=y,
+            face_roll=face_roll,
+        )
+
+    def run(self) -> None:
+        """Consume the camera feed and publish aim targets until stopped."""
         Gst.init([])
         windows = platform.system() == "Windows"
         source = Gst.ElementFactory.make("win32ipcvideosrc" if windows else "unixfdsrc")
@@ -274,7 +292,7 @@ class FaceTracker:
             source.set_property("socket-path", CAMERA_SOCKET_PATH)
         queue_frames.set_property("leaky", 2)
         queue_frames.set_property("max-size-buffers", 1)
-        src_w, src_h = camera_specs.default_resolution.value[:2]
+        src_w, src_h = self._camera_specs.default_resolution.value[:2]
         width = min(_TRACKING_WIDTH, src_w)
         height = max(2, round(width * src_h / src_w / 2) * 2)
         capsfilter.set_property(
@@ -299,15 +317,15 @@ class FaceTracker:
                 )
                 return
 
-        crop_scale = camera_specs.default_resolution.value[3]
+        crop_scale = self._camera_specs.default_resolution.value[3]
         camera_matrix: NDArray[np.float64] | None = None
+        rate_gate = _RateGate(_DETECTION_FPS)
         playing = False
         feed_lost = False
         try:
             detector = FaceDetector()
             while not self._stop.is_set():
                 if not self._active.is_set():
-                    self._center_filter.reset()
                     if playing:
                         # Disconnect while paused so the daemon serves nothing to this client.
                         pipeline.set_state(Gst.State.NULL)
@@ -333,6 +351,11 @@ class FaceTracker:
                 sample = appsink.try_pull_sample(200 * Gst.MSECOND)
                 if sample is None:
                     continue
+                # Cap the detection rate before the frame copy and inference.
+                # The conversion upstream still runs per frame, but on the RPi
+                # that is offloaded to the ISP; the CPU cost lives below here.
+                if not rate_gate.ready(time.monotonic()):
+                    continue
                 structure = sample.get_caps().get_structure(0)
                 frame_width = structure.get_value("width")
                 frame_height = structure.get_value("height")
@@ -342,18 +365,96 @@ class FaceTracker:
                 ).reshape((frame_height, frame_width, 3))
                 if camera_matrix is None:
                     camera_matrix = intrinsics_for_size(
-                        camera_specs.K, crop_scale, (frame_width, frame_height)
+                        self._camera_specs.K, crop_scale, (frame_width, frame_height)
                     )
+                # Sample the head pose now, not after the ~35 ms inference.
+                head_pose = self._current_head_pose()
                 self._process_detections(
                     detector.detect(frame),
                     frame_width,
                     frame_height,
                     camera_matrix,
-                    camera_specs.D,
-                    time.monotonic(),
+                    self._camera_specs.D,
+                    head_pose,
                 )
         except Exception:
             # With no process boundary left, this is the only place a detector crash gets reported.
             logger.exception("Face tracker crashed.")
         finally:
             pipeline.set_state(Gst.State.NULL)
+
+
+def _worker_entry(
+    camera_specs: CameraSpecs,
+    tracker: "FaceTracker",
+    active: threading.Event,
+    stop: threading.Event,
+) -> None:
+    """Run the detection worker; entry point of the detector thread."""
+    if platform.system() == "Linux":
+        # Per-thread nice so the detector yields CPU to the control loop.
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
+    _DetectionWorker(camera_specs, tracker, active, stop).run()
+
+
+class FaceTracker:
+    """Run the face detector in a daemon thread and expose the latest aim target."""
+
+    # How long stop() waits for the detector thread before giving up on it.
+    STOP_JOIN_TIMEOUT_S = 2.0
+
+    def __init__(self) -> None:
+        """Initialize the tracker; no thread is started until ``start``."""
+        self._thread: threading.Thread | None = None
+        # Written by the detector, read by the daemon.
+        self._target: TrackingTarget | None = None
+        # Written by the daemon, read by the detector.
+        self._head_rotation: NDArray[np.float64] | None = None
+        self._active = threading.Event()
+        self._stop = threading.Event()
+
+    def start(self, camera_specs: CameraSpecs) -> None:
+        """Start the detector thread if it is not already running."""
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop = threading.Event()
+        # Drop values from a previous run.
+        self._target = None
+        self._head_rotation = None
+        self._thread = threading.Thread(
+            target=_worker_entry,
+            args=(camera_specs, self, self._active, self._stop),
+            daemon=True,
+            name="face-tracker",
+        )
+        self._thread.start()
+
+    def set_active(self, active: bool) -> None:
+        """Pause or resume detection; a paused tracker disconnects from the camera feed."""
+        if active:
+            # Clear on resume, not on pause: a detection still running at pause
+            # time would republish a pre-pause target after the clear.
+            self._target = None
+            self._active.set()
+        else:
+            self._active.clear()
+
+    def publish_head_pose(self, rotation: NDArray[np.float64]) -> None:
+        """Share the daemon's current head orientation (3x3) with the detector."""
+        self._head_rotation = np.array(rotation, dtype=np.float64)
+
+    def latest(self) -> TrackingTarget | None:
+        """Return the latest published aim target, or None before the first one."""
+        return self._target
+
+    def stop(self) -> None:
+        """Stop the detector thread."""
+        self._stop.set()
+        if self._thread is None:
+            return
+        self._thread.join(timeout=self.STOP_JOIN_TIMEOUT_S)
+        if self._thread.is_alive():
+            # Keep the handle: forgetting a live thread lets start() clear its stop flag and double-run.
+            logger.warning("Face tracker thread did not stop in time.")
+        else:
+            self._thread = None
