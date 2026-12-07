@@ -11,6 +11,7 @@ import pytest
 from reachy_mini.media.camera_constants import ReachyMiniLiteCamSpecs
 from reachy_mini.vision import face_tracking
 from reachy_mini.vision.face_tracking import (
+    FaceObservation,
     FaceTracker,
     Tracker,
     TrackingTarget,
@@ -112,26 +113,34 @@ def test_worker_publishes_miss_and_increments_seq_without_faces() -> None:
     assert target.x is None
 
 
+def _seen(face: SimpleNamespace, yaw_deg: float) -> FaceObservation:
+    """Return a face observed ``yaw_deg`` to the left in the room."""
+    yaw = np.radians(yaw_deg)
+    direction = np.array([np.cos(yaw), np.sin(yaw), 0.0])
+    return FaceObservation(cast("face_tracking.Face", face), direction)
+
+
+_BIG = _face((0.0, 0.0, 100.0, 100.0), (10.0, 10.0), (90.0, 10.0), (50.0, 40.0))
+_SMALL = _face((0.0, 0.0, 10.0, 10.0), (1.0, 1.0), (9.0, 1.0), (5.0, 4.0))
+
+
 def test_tracker_acquires_largest_above_min_size() -> None:
     """A fresh track picks the largest face once it clears the size gate."""
     tracker = Tracker(min_area_frac=0.0)
-    big = _face((0.0, 0.0, 100.0, 100.0), (10.0, 10.0), (90.0, 10.0), (50.0, 40.0))
-    small = _face((0.0, 0.0, 10.0, 10.0), (1.0, 1.0), (9.0, 1.0), (5.0, 4.0))
+    big, small = _seen(_BIG, 0.0), _seen(_SMALL, 30.0)
     assert tracker.select([big, small], 200, 200) is big
 
 
 def test_tracker_rejects_specks_on_acquisition() -> None:
     """A too-small detection is ignored so the head won't lock onto distant noise."""
     tracker = Tracker(min_area_frac=0.5)
-    speck = _face((0.0, 0.0, 10.0, 10.0), (1.0, 1.0), (9.0, 1.0), (5.0, 4.0))
-    assert tracker.select([speck], 200, 200) is None
+    assert tracker.select([_seen(_SMALL, 0.0)], 200, 200) is None
 
 
 def test_tracker_sticks_to_track_and_rejects_far_jump() -> None:
-    """Once tracking, the nearest face wins and a stray far detection is dropped."""
-    tracker = Tracker(min_area_frac=0.0, max_jump=0.3)
-    here = _face((90.0, 90.0, 20.0, 20.0), (95.0, 95.0), (105.0, 95.0), (100.0, 100.0))
-    far = _face((0.0, 0.0, 20.0, 20.0), (5.0, 5.0), (15.0, 5.0), (10.0, 10.0))
+    """Once tracking, the nearest direction wins and a far one is dropped."""
+    tracker = Tracker(min_area_frac=0.0, max_jump_deg=20.0)
+    here, far = _seen(_SMALL, 0.0), _seen(_BIG, 40.0)
     assert tracker.select([here], 200, 200) is here
     assert tracker.select([here, far], 200, 200) is here
     assert tracker.select([far], 200, 200) is None
@@ -139,13 +148,99 @@ def test_tracker_sticks_to_track_and_rejects_far_jump() -> None:
 
 def test_tracker_drops_track_after_misses_then_reacquires() -> None:
     """A sustained run of misses drops the track so a new face can be acquired."""
-    tracker = Tracker(min_area_frac=0.0, max_jump=0.1, max_misses=1)
-    here = _face((90.0, 90.0, 20.0, 20.0), (95.0, 95.0), (105.0, 95.0), (100.0, 100.0))
-    far = _face((0.0, 0.0, 20.0, 20.0), (5.0, 5.0), (15.0, 5.0), (10.0, 10.0))
+    tracker = Tracker(min_area_frac=0.0, max_jump_deg=10.0, max_misses=1)
+    here, far = _seen(_SMALL, 0.0), _seen(_BIG, 40.0)
     assert tracker.select([here], 200, 200) is here
     assert tracker.select([far], 200, 200) is None  # miss 1, track held
     assert tracker.select([far], 200, 200) is None  # miss 2, track dropped
     assert tracker.select([far], 200, 200) is far  # re-acquired
+
+
+def _yaw_pose(yaw_deg: float) -> np.ndarray:
+    yaw = np.radians(yaw_deg)
+    pose = np.eye(4)
+    pose[:2, :2] = [[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]]
+    return pose
+
+
+def _face_at_pixel(u: float, size: float = 10.0) -> SimpleNamespace:
+    half = size / 2
+    return _face(
+        (u - half, 50.0 - half, size, size), (u - 2.0, 48.0), (u + 2.0, 48.0), (u, 50.0)
+    )
+
+
+def _pixel_for(yaw_deg: float) -> float:
+    """Pixel column of a face ``yaw_deg`` left of a straight head, with ``_K``."""
+    return 50.0 - 100.0 * float(np.tan(np.radians(yaw_deg)))
+
+
+def test_same_person_is_kept_when_the_head_turns() -> None:
+    """A still person seen after a 30 degree head turn is the same face.
+
+    In the picture the face jumps across the frame; in the room it has not
+    moved. Matching by picture position used to drop it (issue #1624).
+    """
+    worker, tracker = _make_worker()
+    worker._process_detections(
+        [_face_at_pixel(_pixel_for(30.0))], 101, 101, _K, _D, np.eye(4)
+    )
+    assert _read_target(tracker).detected
+    # Head turned 30 degrees left: the same person is now at the centre.
+    worker._process_detections(
+        [_face_at_pixel(50.0)], 101, 101, _K, _D, _yaw_pose(30.0)
+    )
+    target = _read_target(tracker)
+    assert target.detected
+    ray = np.array([np.cos(np.radians(30.0)), np.sin(np.radians(30.0)), 0.0])
+    np.testing.assert_allclose(target.rotation[:, 0], ray, atol=1e-6)
+
+
+def test_another_person_far_away_in_the_room_is_not_taken() -> None:
+    """With the head still, a face 40 degrees away is not the followed person."""
+    worker, tracker = _make_worker()
+    worker._process_detections([_face_at_pixel(50.0)], 101, 101, _K, _D, np.eye(4))
+    worker._process_detections(
+        [_face_at_pixel(_pixel_for(40.0))], 101, 101, _K, _D, np.eye(4)
+    )
+    assert not _read_target(tracker).detected
+
+
+def test_after_a_pause_the_same_person_wins_over_a_larger_face() -> None:
+    """Two people in view: after the head turns during a pause, keep the same one.
+
+    Forgetting the track on pause (the earlier workaround) would pick the
+    larger face, here a second person nearer to the robot.
+    """
+    worker, tracker = _make_worker()
+    me, other = 0.0, 35.0
+    worker._process_detections(
+        [_face_at_pixel(_pixel_for(me)), _face_at_pixel(_pixel_for(other), size=4.0)],
+        101,
+        101,
+        _K,
+        _D,
+        np.eye(4),
+    )
+    # Pause; the head turns 25 degrees towards the other person, who is now
+    # nearer the centre and appears larger (closer to the robot).
+    head = _yaw_pose(25.0)
+    worker._process_detections(
+        [
+            _face_at_pixel(_pixel_for(me - 25.0)),
+            _face_at_pixel(_pixel_for(other - 25.0), size=20.0),
+        ],
+        101,
+        101,
+        _K,
+        _D,
+        head,
+    )
+    target = _read_target(tracker)
+    assert target.detected
+    assert np.degrees(
+        np.arctan2(target.rotation[1, 0], target.rotation[0, 0])
+    ) == pytest.approx(me, abs=1e-6)
 
 
 def _run_worker_pipeline(

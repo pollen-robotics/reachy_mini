@@ -41,6 +41,7 @@ orientation at arrival and logs a warning.
 """
 
 import logging
+import math
 import os
 import platform
 import threading
@@ -57,7 +58,7 @@ from reachy_mini.media.camera_constants import CameraSpecs
 from reachy_mini.media.camera_utils import intrinsics_for_size
 from reachy_mini.utils.daemon import CAMERA_PIPE_NAME, CAMERA_SOCKET_PATH
 from reachy_mini.vision.face_detector import Face, FaceDetector
-from reachy_mini.vision.look_at import look_at_image_pose
+from reachy_mini.vision.look_at import image_ray_world, look_at_world_pose
 
 gi.require_version("Gst", "1.0")
 gi.require_version("GstApp", "1.0")
@@ -158,55 +159,82 @@ def _center(face: Face, width: int, height: int) -> tuple[float, float]:
     )
 
 
-def _dist2(a: tuple[float, float], b: tuple[float, float]) -> float:
-    return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2
+# How far a face may move between two frames and still count as the same
+# person, as an angle in the room. About a quarter of the Wireless camera's
+# width, like the picture-space limit it replaces, but head motion no longer
+# counts: only the person moving does.
+_MAX_JUMP_DEG = 20.0
+
+
+@dataclass(frozen=True)
+class FaceObservation:
+    """A detected face and its unit direction in the room (world frame).
+
+    The direction is computed from the head pose of the frame, so it stays
+    the same when the head turns and only changes when the person moves.
+    """
+
+    face: Face
+    direction: NDArray[np.float64]
+
+
+def _angle_deg(a: NDArray[np.float64], b: NDArray[np.float64]) -> float:
+    return math.degrees(math.acos(min(max(float(np.dot(a, b)), -1.0), 1.0)))
 
 
 class Tracker:
-    """Track one face: acquire largest, associate nearest, drop after misses."""
+    """Track one face: acquire the largest, then follow it by its room direction.
+
+    Matching by direction in the room rather than position in the picture keeps
+    the same person when the head turns, while tracking or across a pause. The
+    state of the followed person is just a direction and a miss count, so
+    following several people means keeping one such state per person.
+    """
 
     def __init__(
         self,
         min_area_frac: float = 0.003,
-        max_jump: float = 0.5,
+        max_jump_deg: float = _MAX_JUMP_DEG,
         max_misses: int = 20,
     ) -> None:
         """Create a tracker with the given selection gates."""
         self._min_area_frac = min_area_frac
-        self._max_jump = max_jump
+        self._max_jump_deg = max_jump_deg
         self._max_misses = max_misses
-        self._center: tuple[float, float] | None = None
+        self._direction: NDArray[np.float64] | None = None
         self._misses = 0
 
-    def select(self, faces: list[Face], width: int, height: int) -> Face | None:
+    def select(
+        self, observations: list[FaceObservation], width: int, height: int
+    ) -> FaceObservation | None:
         """Pick the face to aim at, or None when no plausible target is present."""
-        if not faces:
+        if not observations:
             self._miss()
             return None
-        if self._center is None:
-            face = max(faces, key=_area)
-            if _area(face) < self._min_area_frac * width * height:
+        if self._direction is None:
+            chosen = max(observations, key=lambda o: _area(o.face))
+            if _area(chosen.face) < self._min_area_frac * width * height:
                 self._miss()
                 return None
         else:
-            center = self._center
-            face = min(faces, key=lambda f: _dist2(_center(f, width, height), center))
-            if _dist2(_center(face, width, height), center) > self._max_jump**2:
+            last = self._direction
+            chosen = min(observations, key=lambda o: _angle_deg(o.direction, last))
+            if _angle_deg(chosen.direction, last) > self._max_jump_deg:
                 self._miss()
                 return None
-        self._center = _center(face, width, height)
+        self._direction = chosen.direction
         self._misses = 0
-        return face
+        return chosen
 
     def _miss(self) -> None:
         self._misses += 1
         if self._misses > self._max_misses:
-            self._center = None
+            self._direction = None
 
     @property
     def has_target(self) -> bool:
         """Whether the tracker is still associated with a face."""
-        return self._center is not None
+        return self._direction is not None
 
 
 class _PoseHistory:
@@ -425,24 +453,29 @@ class _DetectionWorker:
         arrived (before inference), the closest we get to capture time without
         timestamps; it defaults to the latest published pose.
         """
-        face = self._selector.select(faces, width, height)
-        if face is None:
-            self._publish(detected=False)
-            return
         if head_pose is None:
             head_pose = self._current_head_pose()
         if head_pose is None:
             # The daemon has not published its head pose yet; without it a
-            # pixel cannot become an absolute angle, so report a miss.
+            # pixel cannot become a direction in the room, so report a miss.
             self._publish(detected=False)
             return
-        target_pose = look_at_image_pose(
-            u=face.nose[0],
-            v=face.nose[1],
-            K=camera_matrix,
-            D=distortion,
-            T_world_head=head_pose,
-        )
+        observations = [
+            FaceObservation(
+                face,
+                image_ray_world(
+                    face.nose[0], face.nose[1], camera_matrix, distortion, head_pose
+                ),
+            )
+            for face in faces
+        ]
+        chosen = self._selector.select(observations, width, height)
+        if chosen is None:
+            self._publish(detected=False)
+            return
+        face = chosen.face
+        x_w, y_w, z_w = (float(c) for c in chosen.direction)
+        target_pose = look_at_world_pose(x_w, y_w, z_w)
         face_roll = float(
             np.arctan2(
                 face.left_eye[1] - face.right_eye[1],
@@ -523,11 +556,6 @@ class _DetectionWorker:
                         # Disconnect while paused so the daemon serves nothing to this client.
                         pipeline.set_state(Gst.State.NULL)
                         playing = False
-                        # The head may move during the pause, so the face's
-                        # last image position says nothing about where it
-                        # will appear: re-acquire instead of rejecting the
-                        # first frames as a jump.
-                        self._selector = Tracker()
                     self._active.wait(0.2)
                     continue
                 if not playing:

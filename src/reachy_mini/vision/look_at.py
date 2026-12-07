@@ -59,6 +59,31 @@ def look_at_world_pose(x: float, y: float, z: float) -> npt.NDArray[np.float64]:
     return target_head_pose
 
 
+def image_ray_world(
+    u: float,
+    v: float,
+    K: npt.NDArray[np.float64],
+    D: npt.NDArray[np.float64],
+    T_world_head: npt.NDArray[np.float64],
+    T_head_cam: npt.NDArray[np.float64] | None = None,
+) -> npt.NDArray[np.float64]:
+    """Return the unit world direction of a pixel, seen from the head pose ``T_world_head``.
+
+    A still person keeps the same direction whatever the head orientation the
+    frame was taken from (up to the camera's small offset from the head's
+    centre), which makes it suitable for matching faces across head motion.
+    """
+    if T_head_cam is None:
+        T_head_cam = DEFAULT_HEAD_TO_CAMERA_TRANSFORM
+
+    x_n, y_n = undistort_points(u, v, K, D)
+
+    ray_cam = np.array([x_n, y_n, 1.0], dtype=np.float64)
+    # Rotation only: adding the camera-head offset would bias the aim upwards.
+    ray_world = (T_world_head @ T_head_cam)[:3, :3] @ ray_cam
+    return ray_world / np.linalg.norm(ray_world)
+
+
 def look_at_image_pose(
     u: float,
     v: float,
@@ -68,15 +93,7 @@ def look_at_image_pose(
     T_head_cam: npt.NDArray[np.float64] | None = None,
 ) -> npt.NDArray[np.float64]:
     """Return the head pose that looks at a pixel in the current camera frame."""
-    if T_head_cam is None:
-        T_head_cam = DEFAULT_HEAD_TO_CAMERA_TRANSFORM
-
-    x_n, y_n = undistort_points(u, v, K, D)
-
-    ray_cam = np.array([x_n, y_n, 1.0], dtype=np.float64)
-
-    # Aim along the ray direction; adding the camera-head offset biases it up.
-    ray_world = (T_world_head @ T_head_cam)[:3, :3] @ ray_cam
+    ray_world = image_ray_world(u, v, K, D, T_world_head, T_head_cam)
     return look_at_world_pose(
         float(ray_world[0]), float(ray_world[1]), float(ray_world[2])
     )
