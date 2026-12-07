@@ -15,7 +15,6 @@ from reachy_mini.vision.face_tracking import (
     Tracker,
     TrackingTarget,
     _DetectionWorker,
-    _Mailbox,
 )
 
 if TYPE_CHECKING:
@@ -31,22 +30,21 @@ def _face(
     return SimpleNamespace(bbox=bbox, right_eye=right_eye, left_eye=left_eye, nose=nose)
 
 
-def _make_worker() -> tuple[_DetectionWorker, _Mailbox, _Mailbox]:
-    target_mailbox = _Mailbox(face_tracking._TARGET_SLOTS)
-    pose_mailbox = _Mailbox(face_tracking._POSE_SLOTS)
+def _make_worker() -> tuple[_DetectionWorker, FaceTracker]:
+    tracker = FaceTracker()
     worker = _DetectionWorker(
         ReachyMiniLiteCamSpecs(),
-        target_mailbox,
-        pose_mailbox,
+        tracker,
         threading.Event(),
         threading.Event(),
     )
-    return worker, target_mailbox, pose_mailbox
+    return worker, tracker
 
 
-def _read_target(mailbox: _Mailbox) -> list[float]:
-    with mailbox.get_lock():
-        return list(mailbox)
+def _read_target(tracker: FaceTracker) -> TrackingTarget:
+    target = tracker.latest()
+    assert target is not None
+    return target
 
 
 # Principal point at (50, 50): a nose there looks straight along the camera axis.
@@ -57,13 +55,6 @@ _CENTERED_FACE = _face(
 )
 
 
-def _set_head_pose(pose_mailbox: _Mailbox, rotation: np.ndarray) -> None:
-    with pose_mailbox.get_lock():
-        pose_mailbox[0] = 1.0
-        for i, value in enumerate(np.asarray(rotation).reshape(-1)):
-            pose_mailbox[1 + i] = float(value)
-
-
 def test_worker_publishes_the_absolute_look_at_orientation() -> None:
     """A centered face with an identity head pose yields the identity target.
 
@@ -71,55 +62,53 @@ def test_worker_publishes_the_absolute_look_at_orientation() -> None:
     pose, so looking at a face on that axis means keeping the identity
     orientation. The gaze trim is the daemon's business, not the detector's.
     """
-    worker, target_mailbox, pose_mailbox = _make_worker()
-    _set_head_pose(pose_mailbox, np.eye(3))
+    worker, tracker = _make_worker()
+    tracker.publish_head_pose(np.eye(3))
 
     worker._process_detections([_CENTERED_FACE], 101, 101, _K, _D)
 
-    values = _read_target(target_mailbox)
-    assert values[0] == 1.0  # seq
-    assert values[1] == 1.0  # detected
-    np.testing.assert_allclose(
-        np.array(values[2:11]).reshape(3, 3), np.eye(3), atol=1e-6
-    )
-    assert values[11] == pytest.approx(0.0, abs=1e-9)  # x_norm
-    assert values[12] == pytest.approx(0.0, abs=1e-9)  # y_norm
+    target = _read_target(tracker)
+    assert target.seq == 1
+    assert target.detected is True
+    np.testing.assert_allclose(target.rotation, np.eye(3), atol=1e-6)
+    assert target.x == pytest.approx(0.0, abs=1e-9)
+    assert target.y == pytest.approx(0.0, abs=1e-9)
 
 
 def test_worker_target_is_absolute_in_the_world_frame() -> None:
     """The same centered face seen from a yawed head yields that yawed orientation."""
-    worker, target_mailbox, pose_mailbox = _make_worker()
+    worker, tracker = _make_worker()
     yawed = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
-    _set_head_pose(pose_mailbox, yawed)
+    tracker.publish_head_pose(yawed)
 
     worker._process_detections([_CENTERED_FACE], 101, 101, _K, _D)
 
-    values = _read_target(target_mailbox)
-    np.testing.assert_allclose(np.array(values[2:11]).reshape(3, 3), yawed, atol=1e-6)
+    np.testing.assert_allclose(_read_target(tracker).rotation, yawed, atol=1e-6)
 
 
 def test_worker_without_head_pose_reports_a_miss() -> None:
     """Before the daemon publishes its head pose, a face cannot become a target."""
-    worker, target_mailbox, _ = _make_worker()
+    worker, tracker = _make_worker()
 
     worker._process_detections([_CENTERED_FACE], 101, 101, _K, _D)
 
-    values = _read_target(target_mailbox)
-    assert values[0] == 1.0  # the publication still happened
-    assert values[1] == 0.0  # but as a miss
+    target = _read_target(tracker)
+    assert target.seq == 1  # the publication still happened
+    assert target.detected is False  # but as a miss
 
 
 def test_worker_publishes_miss_and_increments_seq_without_faces() -> None:
     """Every processed frame publishes, so the daemon can distinguish fresh misses."""
-    worker, target_mailbox, pose_mailbox = _make_worker()
-    _set_head_pose(pose_mailbox, np.eye(3))
+    worker, tracker = _make_worker()
+    tracker.publish_head_pose(np.eye(3))
 
     worker._process_detections([_CENTERED_FACE], 101, 101, _K, _D)
     worker._process_detections([], 101, 101, _K, _D)
 
-    values = _read_target(target_mailbox)
-    assert values[0] == 2.0
-    assert values[1] == 0.0
+    target = _read_target(tracker)
+    assert target.seq == 2
+    assert target.detected is False
+    assert target.x is None
 
 
 def test_tracker_acquires_largest_above_min_size() -> None:
@@ -186,7 +175,7 @@ def _run_worker_pipeline(
     monkeypatch.setattr(element_factory, "make", staticmethod(fake_make))
     monkeypatch.setattr(face_tracking, "FaceDetector", FakeFaceDetector)
 
-    worker, _, _ = _make_worker()
+    worker, _ = _make_worker()
     stop = threading.Event()
     worker._stop = stop
     thread = threading.Thread(target=worker.run, daemon=True)
@@ -241,8 +230,7 @@ def test_rate_gate_tolerates_jitter_at_the_cap_rate() -> None:
 
 def _sleepy_worker(
     camera_specs: "CameraSpecs",
-    target_mailbox: _Mailbox,
-    pose_mailbox: _Mailbox,
+    tracker: FaceTracker,
     active: threading.Event,
     stop: threading.Event,
 ) -> None:
@@ -250,22 +238,25 @@ def _sleepy_worker(
     stop.wait(30.0)
 
 
+def _target(seq: int = 1) -> TrackingTarget:
+    return TrackingTarget(
+        seq=seq,
+        detected=True,
+        rotation=np.arange(1.0, 10.0).reshape(3, 3),
+        x=0.25,
+        y=-0.5,
+        face_roll=0.05,
+    )
+
+
 def _emit_one_worker(
     camera_specs: "CameraSpecs",
-    target_mailbox: _Mailbox,
-    pose_mailbox: _Mailbox,
+    tracker: FaceTracker,
     active: threading.Event,
     stop: threading.Event,
 ) -> None:
     """Stub detector worker: publish one target, then hold."""
-    with target_mailbox.get_lock():
-        target_mailbox[0] = 1.0  # seq
-        target_mailbox[1] = 1.0  # detected
-        for i in range(9):  # rotation: 1..9 row-major
-            target_mailbox[2 + i] = float(i + 1)
-        target_mailbox[11] = 0.25  # x
-        target_mailbox[12] = -0.5  # y
-        target_mailbox[13] = 0.05  # face roll
+    tracker._target = _target()
     stop.wait(30.0)
 
 
@@ -294,7 +285,7 @@ def test_start_is_idempotent_and_stop_reaps_the_thread(
 def test_latest_returns_target_from_detector_thread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A target published by the worker round-trips through the mailbox intact."""
+    """A target published by the worker thread reaches latest() intact."""
     monkeypatch.setattr(face_tracking, "_worker_entry", _emit_one_worker)
     tracker = FaceTracker()
     tracker.start(cast("CameraSpecs", None))
@@ -314,24 +305,25 @@ def test_latest_returns_target_from_detector_thread(
         tracker.stop()
 
 
-def test_publish_head_pose_reaches_the_pose_mailbox() -> None:
-    """The daemon's head angles land in the mailbox the worker reads."""
-    tracker = FaceTracker()
+def test_publish_head_pose_hands_the_worker_a_copy() -> None:
+    """The worker sees the published rotation, unaffected by later caller edits."""
+    worker, tracker = _make_worker()
     rotation = np.arange(1.0, 10.0).reshape(3, 3)
     tracker.publish_head_pose(rotation)
-    with tracker._pose_mailbox.get_lock():
-        assert list(tracker._pose_mailbox) == [1.0, *range(1, 10)]
+    rotation[:] = 0.0
+
+    pose = worker._current_head_pose()
+    assert pose is not None
+    np.testing.assert_array_equal(pose[:3, :3], np.arange(1.0, 10.0).reshape(3, 3))
 
 
 def test_start_hides_stale_target_from_a_previous_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """start() zeroes the mailboxes so a previous run's target is not replayed."""
+    """start() drops a previous run's target so it is not replayed."""
     monkeypatch.setattr(face_tracking, "_worker_entry", _sleepy_worker)
     tracker = FaceTracker()
-    with tracker._target_mailbox.get_lock():
-        tracker._target_mailbox[0] = 7.0
-        tracker._target_mailbox[1] = 1.0
+    tracker._target = _target(seq=7)
     assert tracker.latest() is not None
 
     tracker.start(cast("CameraSpecs", None))
@@ -341,6 +333,21 @@ def test_start_hides_stale_target_from_a_previous_run(
         tracker.stop()
 
 
+def test_resume_hides_target_published_before_or_during_pause() -> None:
+    """A pause then resume must not replay the pre-pause target.
+
+    The clear happens on resume: a detection still running when the pause
+    arrives publishes after it, and must be dropped too.
+    """
+    tracker = FaceTracker()
+    tracker.set_active(True)
+    tracker._target = _target(seq=3)
+    tracker.set_active(False)
+    tracker._target = _target(seq=4)  # in-flight detection lands after the pause
+    tracker.set_active(True)
+    assert tracker.latest() is None
+
+
 def test_stuck_stop_never_double_spawns(monkeypatch: pytest.MonkeyPatch) -> None:
     """A stop() that times out keeps the thread handle so restarts stay single."""
     release = threading.Event()
@@ -348,8 +355,7 @@ def test_stuck_stop_never_double_spawns(monkeypatch: pytest.MonkeyPatch) -> None
 
     def fake_worker(
         camera_specs: "CameraSpecs",
-        target_mailbox: _Mailbox,
-        pose_mailbox: _Mailbox,
+        tracker: FaceTracker,
         active: threading.Event,
         stop: threading.Event,
     ) -> None:

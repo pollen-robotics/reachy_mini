@@ -4,8 +4,9 @@ Detection runs in a low-priority daemon thread. Its cost is bounded by a
 wall-clock rate cap (``_DETECTION_FPS``) applied before the frame copy and the
 inference, so a faster camera feed cannot drag it up; the inference itself
 runs in onnxruntime with the GIL released. The exchange with the daemon is
-two fixed-size "latest value" mailboxes, deliberately without timestamps or
-queues:
+two "latest value" attributes on ``FaceTracker``, deliberately without
+timestamps or queues; each is replaced whole, never mutated, so a reader sees
+the old value or the new one:
 
 - daemon -> detector: the current head orientation (a 3x3 rotation), so the
   detector can turn a face pixel into an *absolute* target orientation in the
@@ -14,7 +15,7 @@ queues:
   orientation" (plus the normalized face position as telemetry for
   ``get_tracked_face``).
 
-Both mailboxes carry plain rotation matrices, so the detector needs no Euler
+Both carry plain rotation matrices, so the detector needs no Euler
 conversion and no rotation library; the daemon converts the target to angles
 for its servo.
 
@@ -26,7 +27,6 @@ over and overshoot).
 """
 
 import logging
-import math
 import os
 import platform
 import threading
@@ -58,12 +58,6 @@ _TRACKING_WIDTH = 320
 # (https://github.com/pollen-robotics/reachy_mini/issues/1263); at that point
 # this constant should read the configured rate instead of being hardcoded.
 _DETECTION_FPS = 10
-
-# Target mailbox layout (detector -> daemon), all doubles:
-# [seq, detected, R00 .. R22 (row-major 3x3 rotation), x_norm, y_norm, face_roll]
-_TARGET_SLOTS = 14
-# Head-pose mailbox layout (daemon -> detector): [valid, R00 .. R22]
-_POSE_SLOTS = 10
 
 
 class _RateGate:
@@ -177,83 +171,51 @@ class Tracker:
         return self._center is not None
 
 
-class _Mailbox:
-    """Fixed-size slot of floats shared between the daemon and detector threads.
-
-    ``get_lock()`` returns the lock guarding the slot; readers and writers hold
-    it for the few assignments a mailbox exchange takes.
-    """
-
-    def __init__(self, size: int) -> None:
-        self._values = [0.0] * size
-        self._lock = threading.Lock()
-
-    def get_lock(self) -> threading.Lock:
-        """Return the lock guarding the slot."""
-        return self._lock
-
-    def __len__(self) -> int:
-        return len(self._values)
-
-    def __iter__(self):  # type: ignore[no-untyped-def]
-        return iter(self._values)
-
-    def __getitem__(self, index: int) -> float:
-        return self._values[index]
-
-    def __setitem__(self, index: int, value: float) -> None:
-        self._values[index] = float(value)
-
-
 class _DetectionWorker:
     """Detector-side pipeline, detection, selection, and target publication."""
 
     def __init__(
         self,
         camera_specs: CameraSpecs,
-        target_mailbox: _Mailbox,
-        pose_mailbox: _Mailbox,
+        tracker: "FaceTracker",
         active: threading.Event,
         stop: threading.Event,
     ) -> None:
-        """Wire the worker to its camera specs, mailboxes, and control events."""
+        """Wire the worker to its camera specs, tracker, and control events."""
         self._camera_specs = camera_specs
-        self._target_mailbox = target_mailbox
-        self._pose_mailbox = pose_mailbox
+        self._tracker = tracker
         self._active = active
         self._stop = stop
         self._selector = Tracker()
         self._seq = 0
 
     def _current_head_pose(self) -> NDArray[np.float64] | None:
-        """Rebuild the daemon's last published head pose, or None if none yet."""
-        with self._pose_mailbox.get_lock():
-            values = [self._pose_mailbox[i] for i in range(_POSE_SLOTS)]
-        if values[0] == 0.0:
+        """Return the daemon's last published head pose, or None if none yet."""
+        rotation = self._tracker._head_rotation
+        if rotation is None:
             return None
         pose = np.eye(4, dtype=np.float64)
-        pose[:3, :3] = np.asarray(values[1:10], dtype=np.float64).reshape(3, 3)
+        pose[:3, :3] = rotation
         return pose
 
     def _publish(
         self,
         detected: bool,
         rotation: NDArray[np.float64] | None = None,
-        x: float = math.nan,
-        y: float = math.nan,
-        face_roll: float = math.nan,
+        x: float | None = None,
+        y: float | None = None,
+        face_roll: float | None = None,
     ) -> None:
-        """Publish one target to the mailbox (latest value wins)."""
+        """Publish one target (latest value wins)."""
         self._seq += 1
-        flat = (np.eye(3) if rotation is None else np.asarray(rotation)).reshape(-1)
-        with self._target_mailbox.get_lock():
-            self._target_mailbox[0] = float(self._seq)
-            self._target_mailbox[1] = 1.0 if detected else 0.0
-            for i, value in enumerate(flat):
-                self._target_mailbox[2 + i] = float(value)
-            self._target_mailbox[11] = x
-            self._target_mailbox[12] = y
-            self._target_mailbox[13] = face_roll
+        self._tracker._target = TrackingTarget(
+            seq=self._seq,
+            detected=detected,
+            rotation=np.eye(3) if rotation is None else rotation,
+            x=x,
+            y=y,
+            face_roll=face_roll,
+        )
 
     def _process_detections(
         self,
@@ -437,8 +399,7 @@ class _DetectionWorker:
 
 def _worker_entry(
     camera_specs: CameraSpecs,
-    target_mailbox: _Mailbox,
-    pose_mailbox: _Mailbox,
+    tracker: "FaceTracker",
     active: threading.Event,
     stop: threading.Event,
 ) -> None:
@@ -446,7 +407,7 @@ def _worker_entry(
     if platform.system() == "Linux":
         # Per-thread nice so the detector yields CPU to the control loop.
         os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
-    _DetectionWorker(camera_specs, target_mailbox, pose_mailbox, active, stop).run()
+    _DetectionWorker(camera_specs, tracker, active, stop).run()
 
 
 class FaceTracker:
@@ -458,8 +419,10 @@ class FaceTracker:
     def __init__(self) -> None:
         """Initialize the tracker; no thread is started until ``start``."""
         self._thread: threading.Thread | None = None
-        self._target_mailbox = _Mailbox(_TARGET_SLOTS)
-        self._pose_mailbox = _Mailbox(_POSE_SLOTS)
+        # Written by the detector, read by the daemon.
+        self._target: TrackingTarget | None = None
+        # Written by the daemon, read by the detector.
+        self._head_rotation: NDArray[np.float64] | None = None
         self._active = threading.Event()
         self._stop = threading.Event()
 
@@ -468,22 +431,12 @@ class FaceTracker:
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop = threading.Event()
-        # Zero the mailboxes so stale targets from a previous run are dropped.
-        with self._target_mailbox.get_lock():
-            for i in range(_TARGET_SLOTS):
-                self._target_mailbox[i] = 0.0
-        with self._pose_mailbox.get_lock():
-            for i in range(_POSE_SLOTS):
-                self._pose_mailbox[i] = 0.0
+        # Drop values from a previous run.
+        self._target = None
+        self._head_rotation = None
         self._thread = threading.Thread(
             target=_worker_entry,
-            args=(
-                camera_specs,
-                self._target_mailbox,
-                self._pose_mailbox,
-                self._active,
-                self._stop,
-            ),
+            args=(camera_specs, self, self._active, self._stop),
             daemon=True,
             name="face-tracker",
         )
@@ -492,34 +445,20 @@ class FaceTracker:
     def set_active(self, active: bool) -> None:
         """Pause or resume detection; a paused tracker disconnects from the camera feed."""
         if active:
+            # Clear on resume, not on pause: a detection still running at pause
+            # time would republish a pre-pause target after the clear.
+            self._target = None
             self._active.set()
         else:
             self._active.clear()
 
     def publish_head_pose(self, rotation: NDArray[np.float64]) -> None:
         """Share the daemon's current head orientation (3x3) with the detector."""
-        flat = np.asarray(rotation, dtype=np.float64).reshape(-1)
-        with self._pose_mailbox.get_lock():
-            self._pose_mailbox[0] = 1.0
-            for i, value in enumerate(flat):
-                self._pose_mailbox[1 + i] = float(value)
+        self._head_rotation = np.array(rotation, dtype=np.float64)
 
     def latest(self) -> TrackingTarget | None:
         """Return the latest published aim target, or None before the first one."""
-        with self._target_mailbox.get_lock():
-            values = list(self._target_mailbox)
-        seq = int(values[0])
-        if seq == 0:
-            return None
-        detected = values[1] != 0.0
-        return TrackingTarget(
-            seq=seq,
-            detected=detected,
-            rotation=np.asarray(values[2:11], dtype=np.float64).reshape(3, 3),
-            x=values[11] if detected else None,
-            y=values[12] if detected else None,
-            face_roll=values[13] if detected else None,
-        )
+        return self._target
 
     def stop(self) -> None:
         """Stop the detector thread."""
