@@ -1,0 +1,2 @@
+ERROR    test_restart:gstreamer_utils.py:118 Error: <MagicMock id='139797906516080'> 
+ERROR    test_restart:media_server.py:1627 Media pipeline failed 3 times within 60s, not restarting it again

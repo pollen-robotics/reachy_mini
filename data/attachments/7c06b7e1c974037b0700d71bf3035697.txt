@@ -1,0 +1,1 @@
+INFO     logs_job_537d470f-2fee-4de3-8de2-5d5c5ec8d8d2:bg_job_register.py:102 Job 'update' completed successfully
