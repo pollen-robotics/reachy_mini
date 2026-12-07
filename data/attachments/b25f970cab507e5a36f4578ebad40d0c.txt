@@ -1,0 +1,2 @@
+INFO     reachy_mini.daemon.backend.abstract:abstract.py:132 Using AnalyticalKinematics kinematics engine
+WARNING  reachy_mini.daemon.backend.abstract:commands.py:902 play_uploaded_audio: play_sound failed: boom
