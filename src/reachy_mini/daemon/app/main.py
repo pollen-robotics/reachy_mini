@@ -15,7 +15,7 @@ import types
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, AsyncGenerator
+from typing import TYPE_CHECKING, Any, AsyncGenerator
 
 import uvicorn
 from fastapi import APIRouter, FastAPI
@@ -26,6 +26,9 @@ from reachy_mini import __version__
 from reachy_mini.apps.manager import AppManager
 from reachy_mini.apps.sources.hf_auth import adopt_legacy_login
 from reachy_mini.daemon import startup_app_config
+
+if TYPE_CHECKING:
+    from reachy_mini.media.wake_word import WakeWordDetector
 from reachy_mini.daemon.app.middleware import (
     ClientTelemetryMiddleware,
     LocalNetworkGuardMiddleware,
@@ -52,6 +55,8 @@ from reachy_mini.daemon.app.startup_app import (
     arm_startup_app_at_boot,
     ensure_startup_app_installed,
     make_startup_app_launcher,
+    make_wake_word_detector,
+    start_wake_word_detector,
     update_conversation_app_after_daemon_update,
 )
 from reachy_mini.daemon.daemon import Daemon
@@ -109,6 +114,10 @@ class Args:
 
     wake_up_on_start: bool = True
     goto_sleep_on_stop: bool = True
+    wake_word: bool = False
+    wake_word_model: str = "pollen-robotics/nanowakeword-wake-up:wake_up_v1.onnx"
+    wake_word_threshold: float = 0.85
+    wake_word_gate: str = "card"
     preload_datasets: bool = False
     dataset_update_interval_hours: float = 24.0  # 0 to disable periodic updates
 
@@ -154,6 +163,8 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
         # process.
         app.state.daemon.set_rpc_loop(asyncio.get_running_loop())
         dataset_updater_task: asyncio.Task[None] | None = None
+        wake_word_detector: WakeWordDetector | None = None
+        wake_word_task: asyncio.Task[None] | None = None
 
         mdns = MdnsServiceRegistration(
             args.robot_name,
@@ -260,6 +271,21 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
                     app.state.app_manager, app.state.daemon, startup_app
                 )
 
+            if args.wake_word and not args.no_media and app.state.daemon.backend:
+                wake_word_detector = make_wake_word_detector(
+                    app.state.app_manager,
+                    app.state.daemon,
+                    asyncio.get_running_loop(),
+                    model=args.wake_word_model,
+                    threshold=args.wake_word_threshold,
+                    gate=args.wake_word_gate,
+                )
+                # Not awaited: the first start downloads the model, maybe before
+                # Wi-Fi is up, and must not hold the daemon (and mDNS) back.
+                wake_word_task = asyncio.create_task(
+                    start_wake_word_detector(wake_word_detector)
+                )
+
             # Register mDNS service only after the daemon is ready
             mdns.register()
 
@@ -321,6 +347,15 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
                     await antenna_watcher_task
                 except asyncio.CancelledError:
                     pass
+
+            if wake_word_task is not None and not wake_word_task.done():
+                wake_word_task.cancel()
+                try:
+                    await wake_word_task
+                except asyncio.CancelledError:
+                    pass
+            if wake_word_detector is not None:
+                await asyncio.to_thread(wake_word_detector.stop)
 
             # Unregister mDNS service
             mdns.unregister()
@@ -880,6 +915,33 @@ def main() -> None:
         type=float,
         default=None,
         help="Set the health check timeout in seconds (default: None).",
+    )
+    parser.add_argument(
+        "--wake-word",
+        action="store_true",
+        default=default_args.wake_word,
+        help="Start the startup app when its wake word is heard, like an antenna "
+        "touch (needs media).",
+    )
+    parser.add_argument(
+        "--wake-word-model",
+        default=default_args.wake_word_model,
+        help="Hub repo or local dir of an openWakeWord-format head, optionally "
+        "':<head>.onnx' when it holds several "
+        f"(default: {default_args.wake_word_model}).",
+    )
+    parser.add_argument(
+        "--wake-word-threshold",
+        type=float,
+        default=default_args.wake_word_threshold,
+        help=f"Detection threshold, 0-1 (default: {default_args.wake_word_threshold}).",
+    )
+    parser.add_argument(
+        "--wake-word-gate",
+        choices=["card", "energy", "off"],
+        default=default_args.wake_word_gate,
+        help="Skip inference while nobody speaks: sound card speech flag with an "
+        "energy fallback, energy only, or off (default: card).",
     )
     parser.add_argument(
         "--wake-up-on-start",
