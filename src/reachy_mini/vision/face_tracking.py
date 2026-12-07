@@ -319,7 +319,6 @@ class _DetectionWorker:
 
         crop_scale = self._camera_specs.default_resolution.value[3]
         camera_matrix: NDArray[np.float64] | None = None
-        bus = pipeline.get_bus()
         rate_gate = _RateGate(_DETECTION_FPS)
         playing = False
         feed_lost = False
@@ -351,19 +350,6 @@ class _DetectionWorker:
                     playing = True
                 sample = appsink.try_pull_sample(200 * Gst.MSECOND)
                 if sample is None:
-                    # A pipeline error (lost feed, failed negotiation) leaves the
-                    # appsink returning None forever; surface it and reconnect
-                    # instead of dying silently.
-                    message = bus.timed_pop_filtered(0, Gst.MessageType.ERROR)
-                    if message is not None:
-                        error, _ = message.parse_error()
-                        logger.warning(
-                            "Face tracking pipeline error: %s; reconnecting.",
-                            error.message,
-                        )
-                        pipeline.set_state(Gst.State.NULL)
-                        playing = False
-                        self._stop.wait(1.0)
                     continue
                 # Cap the detection rate before the frame copy and inference.
                 # The conversion upstream still runs per frame, but on the RPi
@@ -392,6 +378,7 @@ class _DetectionWorker:
                     head_pose,
                 )
         except Exception:
+            # With no process boundary left, this is the only place a detector crash gets reported.
             logger.exception("Face tracker crashed.")
         finally:
             pipeline.set_state(Gst.State.NULL)
