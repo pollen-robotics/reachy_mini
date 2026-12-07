@@ -112,7 +112,7 @@ app, with the same JSON-RPC calls:
 | `apps.start {name}` | Starts the installed module. Started by a client, a `session` app follows that client; started otherwise, it runs until stopped. A page-only app has nothing to start |
 | `apps.check_update` / `apps.update` | Compares with the Space's latest commit; an update fetches what the Space serves now, and keeps the installed version if that fails |
 | `apps.remove {name}` | Uninstalls it |
-| `apps.set_startup {name}` | Starts it when the antennas are touched, with no client |
+| `apps.set_startup {name, triggers?}` | Starts it with no client, on its `triggers`: `boot` (the daemon starts), `antenna` (a touch, the default) |
 
 An installed app keeps the manifest it was installed with: it only gains new
 hosts through an update. Installing a Space whose name is taken by an app from
@@ -165,8 +165,10 @@ also all an installed app's page can reach: the daemon refuses it anything
 else (Wi-Fi, updates, HF account, ...), as do the Python apps' web servers.
 
 Set as the startup app (`apps.set_startup`), an installed app with a robot
-module starts on the robot's first wake or an antenna touch, as a Python app
-does, and runs until stopped whatever its `lifetime`.
+module starts on its triggers, as a Python app does, and runs until stopped
+whatever its `lifetime`. With the `boot` trigger it starts as soon as the
+daemon has started, no phone, page or touch needed; the Wireless robot is still
+asleep then: the module wakes it (`ctx.reachy.ensureAwake()`) before it moves.
 
 ## Sandbox
 

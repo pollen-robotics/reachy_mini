@@ -1,8 +1,8 @@
-"""Helpers for daemon startup-app installation and idle antenna launch."""
+"""Helpers for daemon startup-app installation and its triggers (boot, antenna)."""
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -15,6 +15,7 @@ from reachy_mini.apps.sources.app_update_checker import (
 )
 from reachy_mini.daemon import startup_app_config
 from reachy_mini.daemon.robot_app_lock import RobotAppLockState
+from reachy_mini.daemon.startup_app_config import StartupTrigger
 from reachy_mini.io.protocol import MotorControlMode
 
 if TYPE_CHECKING:
@@ -102,31 +103,15 @@ async def update_conversation_app_after_daemon_update(
 
 
 async def start_startup_app(app_manager: AppManager, name: str) -> None:
-    """Start ``name`` after wake-up. Best-effort: failures are logged, not raised."""
+    """Start ``name`` at boot. Best-effort: failures are logged, not raised.
+
+    Yields to a remote session holding the robot, as an antenna touch does.
+    """
     try:
         logger.info(f"Auto-starting app: {name}")
         await app_manager.start_app(name, evict_remote=False)
     except Exception as e:
         logger.error(f"Failed to auto-start app '{name}': {e}")
-
-
-def make_startup_app_launcher(app_manager: AppManager, name: str) -> Callable[[], None]:
-    """Build a one-shot, synchronous callback that launches the startup app.
-
-    Wired into the backend's wake-up hook so the app starts after the robot
-    first wakes, however that wake is triggered. Fires once and schedules the
-    async start as a task so the wake sequence is not blocked.
-    """
-    launched = False
-
-    def launch() -> None:
-        nonlocal launched
-        if launched:
-            return
-        launched = True
-        asyncio.create_task(start_startup_app(app_manager, name))
-
-    return launch
 
 
 @dataclass
@@ -256,12 +241,6 @@ async def wake_or_start_startup_app_if_idle(
             # force: the predicate above already ruled a wake is due, and the
             # set_motor_control_mode may have satisfied wake_up's own check.
             await backend.wake_up(force=True)
-            # wake_up() may fire the daemon-level startup-app callback, which
-            # schedules the same app start as a task. Yield once so that task
-            # can acquire the app slot before this antenna path checks it.
-            await asyncio.sleep(0)
-            if not _startup_app_slot_is_free(app_manager, daemon):
-                return True
 
         return await start_startup_app_if_idle(app_manager, daemon, name)
     except Exception as e:
@@ -342,28 +321,23 @@ async def rearm_startup_app_watcher(
 ) -> asyncio.Task[None] | None:
     """Apply a startup-app change to a running daemon, no restart needed.
 
-    Cancels the previous watcher, re-sets the one-shot wake launcher, and starts
-    a fresh watcher for ``name``. Returns the new watcher task (or ``None``).
+    Cancels the previous antenna watcher and starts a fresh one for ``name``
+    (``None``: none). Returns the new watcher task (or ``None``).
     """
     if previous_task is not None and not previous_task.done():
         previous_task.cancel()
         with suppress(asyncio.CancelledError):
             await previous_task
 
-    backend = daemon.backend
-
     if not name:
-        if backend is not None:
-            backend.set_on_wake_up_callback(lambda: None)  # kill the spent launcher
         return None
 
     if not await ensure_startup_app_installed(app_manager, name):
         return None
 
-    if backend is None:
+    if daemon.backend is None:
         return None  # not started; lifespan arms from config on start
 
-    backend.set_on_wake_up_callback(make_startup_app_launcher(app_manager, name))
     logger.info(f"Startup app re-armed for app: {name}")
     return asyncio.create_task(
         watch_antennas_for_startup_app(app_manager, daemon, name)
@@ -371,10 +345,16 @@ async def rearm_startup_app_watcher(
 
 
 async def apply_startup_app(
-    app_manager: AppManager, daemon: "Daemon", name: str | None
+    app_manager: AppManager,
+    daemon: "Daemon",
+    name: str | None,
+    triggers: Iterable[StartupTrigger] | None = None,
 ) -> None:
     """Persist the startup app (``None`` clears it) and re-arm its watcher live.
 
+    ``triggers`` sets what starts it (``None`` keeps the current choice;
+    clearing the startup app clears them). "antenna" applies at once, "boot"
+    at the next daemon start.
     Raises ``ValueError`` when ``name`` is not installed; nothing is persisted then.
     Calls are serialized, so the last one wins for both the config and the watcher.
     """
@@ -388,24 +368,35 @@ async def apply_startup_app(
             if isinstance(js, dict) and js.get("sha256") is None:
                 raise ValueError(f"App '{name}' is a page only, with nothing to start")
         startup_app_config.set_startup_app(name)
+        if name and triggers is not None:
+            startup_app_config.set_startup_app_triggers(triggers)
+        watched = (
+            name if "antenna" in startup_app_config.get_startup_app_triggers() else None
+        )
         daemon.startup_app_watcher_task = await rearm_startup_app_watcher(
-            app_manager, daemon, name, daemon.startup_app_watcher_task
+            app_manager, daemon, watched, daemon.startup_app_watcher_task
         )
 
 
 async def arm_startup_app_at_boot(
     app_manager: AppManager, daemon: "Daemon", name: str
 ) -> None:
-    """Arm the watcher for ``name``, the startup app read before ``daemon.start()``.
+    """Apply the triggers of ``name``, the startup app read before ``daemon.start()``.
+
+    "boot" starts it now, robot asleep or not; "antenna" arms the watcher.
 
     The relay is live during start() (a wake-up takes seconds), so a client may
-    have changed the startup app meanwhile: its choice wins, boot arms nothing.
+    have changed the startup app meanwhile: its choice wins, read here.
     """
     async with daemon.startup_app_lock:
-        if (
-            daemon.startup_app_watcher_task is None
-            and startup_app_config.get_startup_app() == name
-        ):
+        if startup_app_config.get_startup_app() != name:
+            return  # cleared or replaced: the client's change armed it
+        triggers = startup_app_config.get_startup_app_triggers()
+        if "boot" in triggers:
+            asyncio.create_task(start_startup_app(app_manager, name))
+        if "wake_word" in triggers:
+            logger.info(f"Wake-word trigger of {name}: no wake word yet, ignored")
+        if "antenna" in triggers and daemon.startup_app_watcher_task is None:
             daemon.startup_app_watcher_task = asyncio.create_task(
                 watch_antennas_for_startup_app(app_manager, daemon, name)
             )

@@ -8,10 +8,11 @@ Incoming JSON-RPC frames from any client transport (WebRTC DataChannel,
   set (list / install / remove / update, as background jobs whose progress is
   pushed as ``apps.job_progress`` notifications; check_update reports the
   installed version, whether the Hub has a newer one, and a running update)
-  and the startup app the antennas launch. Installing a JS app's Space keeps
-  its robot module on the robot; it is then started, listed, updated and
-  removed by name like a Python app. This *is* the "apps API" exposed over
-  WebRTC, for clients that can't reach the LAN-only REST API.
+  and the startup app the robot starts on its own, with its triggers (boot,
+  antenna touch). Installing a JS app's Space keeps its robot module on the
+  robot; it is then started, listed, updated and removed by name like a Python
+  app. This *is* the "apps API" exposed over WebRTC, for clients that can't
+  reach the LAN-only REST API.
 * ``nfc.*`` — handled locally against the optional NFC reader, like the
   ``/api/nfc`` routes except ``dump``, which stays LAN-only.
 * anything else (e.g. ``conversation.*``) — relayed to the running app's
@@ -358,7 +359,10 @@ class JsonRpcRelay:
         elif verb == "status":
             result = self._current_status_dict()
         elif verb == "get_startup":
-            result = {"name": startup_app_config.get_startup_app()}
+            result = {
+                "name": startup_app_config.get_startup_app(),
+                "triggers": startup_app_config.get_startup_app_triggers(),
+            }
         elif verb == "set_startup":
             result = await self._set_startup(req)
         else:
@@ -419,7 +423,12 @@ class JsonRpcRelay:
         return {"job_id": job_id}
 
     async def _set_startup(self, req: RpcRequest) -> dict[str, Any]:
-        """Set (``name``) or clear (``null``) the app the antennas start on wake-up."""
+        """Set (``name``) or clear (``null``) the app the robot starts on its own.
+
+        Optional ``triggers``: what starts it, a list of
+        :data:`~reachy_mini.daemon.startup_app_config.STARTUP_TRIGGERS`;
+        omitted, the current choice is kept.
+        """
         # The key is required: a bare {} must not silently clear it.
         name = req.params.get("name", "")
         if name is not None and (not isinstance(name, str) or not name):
@@ -428,13 +437,27 @@ class JsonRpcRelay:
                 reason="invalid_params",
                 code=-32602,
             )
+        triggers = req.params.get("triggers")
+        if triggers is not None and not (
+            isinstance(triggers, list)
+            and all(t in startup_app_config.STARTUP_TRIGGERS for t in triggers)
+        ):
+            raise JsonRpcError(
+                "apps.set_startup's 'triggers' must be a list of "
+                + ", ".join(startup_app_config.STARTUP_TRIGGERS),
+                reason="invalid_params",
+                code=-32602,
+            )
         if self._daemon is None:
             raise JsonRpcError("no daemon to arm the startup app", reason="unavailable")
         try:
-            await apply_startup_app(self._apps, self._daemon, name)
+            await apply_startup_app(self._apps, self._daemon, name, triggers)
         except ValueError as e:
             raise JsonRpcError(str(e), reason="not_installed") from e
-        return {"name": name}
+        return {
+            "name": name,
+            "triggers": startup_app_config.get_startup_app_triggers(),
+        }
 
     # -- apps.check_update / apps.update ----------------------------------
 

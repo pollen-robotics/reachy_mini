@@ -345,7 +345,7 @@
     "/api/apps/startup-app": {
       "get": {
         "summary": "Get Startup App",
-        "description": "Get the app configured to auto-start on wake-up (null if unset).",
+        "description": "Get the app the robot starts on its own (null if unset) and its triggers.",
         "operationId": "get_startup_app_api_apps_startup_app_get",
         "responses": {
           "200": {
@@ -362,7 +362,7 @@
       },
       "put": {
         "summary": "Set Startup App",
-        "description": "Set (or clear, with null) the app that auto-starts on wake-up.\n\nMust already be installed (install via /apps/install first). Applied live, so\nno daemon restart is needed.",
+        "description": "Set (or clear, with null) the app the robot starts on its own, and its triggers.\n\nMust already be installed (install via /apps/install first). Applied live, so\nno daemon restart is needed; the boot trigger acts at the next daemon start.",
         "operationId": "set_startup_app_api_apps_startup_app_put",
         "requestBody": {
           "content": {
@@ -4680,11 +4680,31 @@
               }
             ],
             "title": "Startup App"
+          },
+          "triggers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "boot",
+                    "antenna",
+                    "wake_word"
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Triggers",
+            "description": "What starts it: 'boot' right after the daemon starts (a Wireless robot is still asleep then), 'antenna' a touch on an idle robot's antenna (it wakes the robot), 'wake_word' kept for the wake word (does nothing yet). Default ['antenna']. Omitted or null in a PUT keeps the current choice; clearing the startup app clears it."
           }
         },
         "type": "object",
         "title": "StartupApp",
-        "description": "The app configured to auto-start on the robot's first wake-up."
+        "description": "The app the robot starts on its own, and what starts it."
       },
       "TelemetrySettings": {
         "properties": {

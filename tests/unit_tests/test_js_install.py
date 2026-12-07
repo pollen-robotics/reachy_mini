@@ -889,7 +889,7 @@ async def test_a_page_only_app_cannot_be_the_startup_app(
     await pages.install_new_app(_space(), LOG)
     daemon = SimpleNamespace(startup_app_lock=asyncio.Lock())
     with pytest.raises(ValueError, match="page only"):
-        await apply_startup_app(pages, daemon, "demo")  # type: ignore[arg-type]
+        await apply_startup_app(pages, daemon, "demo", ["boot"])  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio

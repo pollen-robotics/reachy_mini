@@ -1,21 +1,31 @@
 """Persisted daemon config for the startup app.
 
-The startup app (launched on the robot's first wake-up) is stored in a small
-JSON file in the user's config dir, so the choice survives reboots and app
-updates, stays per-user (not shared across OS accounts on one machine), and can
-be set over the REST API instead of only via a CLI flag.
+The startup app and its triggers (what launches it: the daemon starting, an
+antenna touch) are stored in a small JSON file in the user's config dir, so the
+choice survives reboots and app updates, stays per-user (not shared across OS
+accounts on one machine), and can be set over the REST API instead of only via
+a CLI flag.
 """
 
 import json
 import logging
 import threading
+from collections.abc import Iterable
 from pathlib import Path
+from typing import Literal, get_args
 
 import platformdirs
 
 logger = logging.getLogger(__name__)
 
 _KEY = "startup_app"
+_TRIGGERS_KEY = "startup_app_triggers"
+# What starts the startup app: "boot" right after the daemon starts, robot
+# asleep or not; "antenna" a touch on an idle robot's antenna, which wakes it;
+# "wake_word" is kept for the wake word, and does nothing until it lands.
+StartupTrigger = Literal["boot", "antenna", "wake_word"]
+STARTUP_TRIGGERS: tuple[StartupTrigger, ...] = get_args(StartupTrigger)
+_DEFAULT_TRIGGERS: tuple[StartupTrigger, ...] = ("antenna",)
 _EQ_KEY = "speaker_eq_gains"
 _TURN_KEY = "turn_enabled"
 _FIRST_WAKE_UP_KEY = "first_wake_up_completed"
@@ -204,8 +214,33 @@ def set_telemetry_enabled(enabled: bool) -> None:
 
 
 def set_startup_app(name: str | None) -> None:
-    """Persist the startup app name; a falsy name clears it."""
+    """Persist the startup app name; a falsy name clears it and its triggers."""
     _update(_KEY, name if name else None)
+    if not name:
+        _update(_TRIGGERS_KEY, None)
+
+
+def get_startup_app_triggers() -> list[StartupTrigger]:
+    """Return what starts the startup app, ``["antenna"]`` if unset or malformed."""
+    config = _read()
+    if _TRIGGERS_KEY not in config:
+        return list(_DEFAULT_TRIGGERS)
+    value = config[_TRIGGERS_KEY]
+    if isinstance(value, list) and all(t in STARTUP_TRIGGERS for t in value):
+        return [t for t in STARTUP_TRIGGERS if t in value]
+    logger.warning(
+        "Ignoring invalid '%s' in daemon config (need a list of %s); "
+        "using the default.",
+        _TRIGGERS_KEY,
+        ", ".join(STARTUP_TRIGGERS),
+    )
+    return list(_DEFAULT_TRIGGERS)
+
+
+def set_startup_app_triggers(triggers: Iterable[StartupTrigger]) -> None:
+    """Persist what starts the startup app. May raise OSError."""
+    chosen = set(triggers)
+    _update(_TRIGGERS_KEY, [t for t in STARTUP_TRIGGERS if t in chosen])
 
 
 def get_last_booted_version() -> str | None:
