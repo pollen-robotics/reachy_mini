@@ -15,6 +15,7 @@ from reachy_mini.vision.face_tracking import (
     Tracker,
     TrackingTarget,
     _DetectionWorker,
+    _PoseHistory,
 )
 
 if TYPE_CHECKING:
@@ -233,6 +234,7 @@ def _sleepy_worker(
     tracker: FaceTracker,
     active: threading.Event,
     stop: threading.Event,
+    *_extra: object,
 ) -> None:
     """Stub detector worker: hold until asked to stop."""
     stop.wait(30.0)
@@ -254,6 +256,7 @@ def _emit_one_worker(
     tracker: FaceTracker,
     active: threading.Event,
     stop: threading.Event,
+    *_extra: object,
 ) -> None:
     """Stub detector worker: publish one target, then hold."""
     tracker._target = _target()
@@ -358,6 +361,7 @@ def test_stuck_stop_never_double_spawns(monkeypatch: pytest.MonkeyPatch) -> None
         tracker: FaceTracker,
         active: threading.Event,
         stop: threading.Event,
+        *_extra: object,
     ) -> None:
         runs.append(threading.current_thread())
         release.wait(10.0)
@@ -381,3 +385,244 @@ def test_stuck_stop_never_double_spawns(monkeypatch: pytest.MonkeyPatch) -> None
     tracker.start(specs)
     assert len(runs) == 2  # once the thread has exited, restart works
     tracker.stop()
+
+
+# --- Head pose at the frame's capture time -----------------------------------
+
+
+def _yaw(deg: float) -> np.ndarray:
+    a = np.radians(deg)
+    return np.array(
+        [[np.cos(a), -np.sin(a), 0.0], [np.sin(a), np.cos(a), 0.0], [0.0, 0.0, 1.0]]
+    )
+
+
+def _yaw_of(rotation: np.ndarray) -> float:
+    return float(np.degrees(np.arctan2(rotation[1, 0], rotation[0, 0])))
+
+
+def _timed_worker(
+    timestamps: dict[int, float],
+) -> tuple[_DetectionWorker, FaceTracker, _PoseHistory]:
+    tracker = FaceTracker()
+    history = _PoseHistory()
+    worker = _DetectionWorker(
+        ReachyMiniLiteCamSpecs(),
+        tracker,
+        threading.Event(),
+        threading.Event(),
+        history,
+        lambda offset: timestamps.pop(offset, None),
+    )
+    return worker, tracker, history
+
+
+def test_pose_history_interpolates_between_control_ticks() -> None:
+    """Between two ticks the orientation is blended and stays a rotation."""
+    history = _PoseHistory()
+    history.append(10.00, _yaw(0.0))
+    history.append(10.02, _yaw(10.0))
+
+    rotation = history.at(10.01)
+
+    assert rotation is not None
+    assert _yaw_of(rotation) == pytest.approx(5.0, abs=0.01)
+    np.testing.assert_allclose(rotation @ rotation.T, np.eye(3), atol=1e-9)
+    assert np.linalg.det(rotation) == pytest.approx(1.0)
+
+
+def test_pose_history_edges_and_gaps() -> None:
+    """Just past either end uses the nearest tick; further out there is no pose."""
+    history = _PoseHistory(edge_s=0.05)
+    assert history.at(10.0) is None  # empty
+
+    history.append(10.00, _yaw(0.0))
+    history.append(10.02, _yaw(10.0))
+
+    early = history.at(9.97)
+    late = history.at(10.06)
+    assert early is not None and _yaw_of(early) == pytest.approx(0.0)
+    assert late is not None and _yaw_of(late) == pytest.approx(10.0)
+    assert history.at(9.90) is None
+    assert history.at(10.10) is None
+
+
+def test_pose_history_keeps_only_its_horizon() -> None:
+    """Old ticks are dropped, so memory stays bounded at 50 Hz."""
+    history = _PoseHistory(horizon_s=1.0)
+    for i in range(500):  # 10 s at 50 Hz
+        history.append(100.0 + 0.02 * i, _yaw(0.0))
+
+    assert len(history._entries) <= 52
+    assert history.at(100.0) is None
+    assert history.at(109.5) is not None
+
+
+def test_pose_history_never_blends_across_a_gap() -> None:
+    """After a tracking pause, a pose 30 s old is not blended with a new one."""
+    history = _PoseHistory(edge_s=0.05, max_gap_s=0.1)
+    history.append(10.00, _yaw(0.0))
+    history.append(40.00, _yaw(30.0))
+    history.append(40.02, _yaw(30.0))
+
+    near_new = history.at(39.97)
+    assert near_new is not None and _yaw_of(near_new) == pytest.approx(30.0)
+    near_old = history.at(10.03)
+    assert near_old is not None and _yaw_of(near_old) == pytest.approx(0.0)
+    assert history.at(25.0) is None
+
+
+def test_worker_projects_from_the_capture_time_head_pose() -> None:
+    """A frame captured before a head swing is projected from the pre-swing pose.
+
+    The face is straight ahead of the head when the frame is captured (head at
+    yaw 0, face centered). By the time the frame arrives the head has swung to
+    yaw 20. Projecting from the pose at arrival puts the target at yaw 20,
+    past the face; this is the overshoot. The capture-time pose gives yaw 0.
+    """
+    now = time.monotonic()
+    captured = now - 0.12
+    worker, tracker, history = _timed_worker({7: captured})
+    history.append(captured - 0.01, _yaw(0.0))
+    history.append(captured + 0.01, _yaw(0.0))
+    history.append(now - 0.01, _yaw(20.0))
+    arrival = np.eye(4)
+    arrival[:3, :3] = _yaw(20.0)
+
+    frame_time = worker._frame_capture_time(SimpleNamespace(offset=7))
+    assert frame_time == pytest.approx(captured - face_tracking._CAPTURE_TIME_LAG_S)
+    use, head_pose = worker._frame_head_pose(frame_time, arrival)
+    assert use and head_pose is not None
+    worker._process_detections([_CENTERED_FACE], 101, 101, _K, _D, head_pose)
+
+    target = _read_target(tracker).rotation
+    assert _yaw_of(target) == pytest.approx(0.0, abs=1e-6)
+
+    # Paired with the pose at arrival instead, the same frame lands at yaw 20.
+    worker._process_detections([_CENTERED_FACE], 101, 101, _K, _D, arrival)
+    target = _read_target(tracker).rotation
+    assert _yaw_of(target) == pytest.approx(20.0, abs=1e-6)
+
+
+def test_frame_capture_time_rejects_unusable_stamps() -> None:
+    """No offset, no recorded time, or a time in the future: no capture time."""
+    now = time.monotonic()
+    worker, _, _ = _timed_worker({1: now + 5.0, 2: now - 0.1})
+
+    none_offset = int(face_tracking.Gst.BUFFER_OFFSET_NONE)
+    assert worker._frame_capture_time(SimpleNamespace(offset=none_offset)) is None
+    assert worker._frame_capture_time(SimpleNamespace(offset=1)) is None
+    assert worker._frame_capture_time(SimpleNamespace(offset=3)) is None
+    assert worker._frame_capture_time(SimpleNamespace(offset=2)) == pytest.approx(
+        now - 0.1 - face_tracking._CAPTURE_TIME_LAG_S
+    )
+
+
+def test_capture_time_is_moved_back_by_the_measured_camera_lag() -> None:
+    """The picture shows the scene about 12 ms before the camera's stamp."""
+    now = time.monotonic()
+    worker, _, _ = _timed_worker({4: now - 0.2})
+    assert face_tracking._CAPTURE_TIME_LAG_S == pytest.approx(0.012)
+    assert worker._frame_capture_time(SimpleNamespace(offset=4)) == pytest.approx(
+        now - 0.212
+    )
+
+
+def test_untimed_frames_use_the_arrival_pose_until_capture_times_work(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Without capture times ever received, frames use the arrival pose.
+
+    This is a platform whose IPC drops them: tracking keeps working as
+    without capture times, with one warning.
+    """
+    worker, _, _ = _timed_worker({})
+    arrival = np.eye(4)
+
+    with caplog.at_level("WARNING", logger=face_tracking.__name__):
+        for _ in range(2 * face_tracking._UNTIMED_FRAMES_WARNING):
+            use, pose = worker._frame_head_pose(None, arrival)
+            assert use and pose is arrival
+    assert len([r for r in caplog.records if "no capture time" in r.message]) == 1
+
+
+def test_untimed_frames_are_skipped_once_capture_times_worked(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Once capture times worked, a frame without a capture-time pose is skipped.
+
+    Pairing it with a later pose is what overshoots. One warning is logged.
+    """
+    now = time.monotonic()
+    worker, _, history = _timed_worker({})
+    history.append(now - 0.02, np.eye(3))
+    arrival = np.eye(4)
+
+    use, pose = worker._frame_head_pose(now - 0.01, arrival)
+    assert use and pose is not None and pose is not arrival
+
+    assert worker._frame_head_pose(None, arrival) == (False, None)
+    assert worker._frame_head_pose(now - 30.0, arrival) == (False, None)
+    with caplog.at_level("WARNING", logger=face_tracking.__name__):
+        for _ in range(2 * face_tracking._UNTIMED_FRAMES_WARNING):
+            worker._frame_head_pose(None, arrival)
+    assert len([r for r in caplog.records if "are skipped" in r.message]) == 1
+
+    # A timed frame resets the streak.
+    use, _ = worker._frame_head_pose(time.monotonic() - 0.005, arrival)
+    assert use and worker._untimed_frames == 0
+
+
+def test_worker_without_capture_times_uses_the_arrival_pose() -> None:
+    """Without a timestamp lookup the detector keeps today's behaviour."""
+    worker, _ = _make_worker()
+    arrival = np.eye(4)
+
+    assert worker._frame_head_pose(None, arrival) == (True, arrival)
+    assert worker._frame_capture_time(SimpleNamespace(offset=3)) is None
+
+
+def test_tracker_records_published_poses_and_forwards_the_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Published poses feed the history, which start() clears and hands on.
+
+    The pose is recorded at its measurement time when given. start() also
+    forwards the timestamp lookup to the detector thread.
+    """
+    received: list[tuple[object, ...]] = []
+
+    def fake_worker(*args: object) -> None:
+        received.append(args)
+
+    def lookup(offset: int) -> float | None:
+        return None
+
+    monkeypatch.setattr(face_tracking, "_worker_entry", fake_worker)
+    tracker = FaceTracker(lookup)
+    tracker.publish_head_pose(_yaw(5.0))
+    recorded = tracker._pose_history.at(time.monotonic())
+    assert recorded is not None and _yaw_of(recorded) == pytest.approx(5.0)
+    tracker.publish_head_pose(_yaw(9.0), time.monotonic() + 0.001)
+    assert tracker._pose_history._entries[-1][0] > time.monotonic() - 0.01
+
+    tracker.start(cast("CameraSpecs", None))
+    tracker.stop()
+
+    assert len(received) == 1
+    assert received[0][4] is tracker._pose_history
+    assert received[0][5] is lookup
+    assert tracker._pose_history.at(time.monotonic()) is None
+
+
+def test_pose_history_ignores_repeated_or_older_samples() -> None:
+    """A repeated reading or an older stamp leaves the history untouched."""
+    history = _PoseHistory()
+    history.append(10.00, _yaw(0.0))
+    history.append(10.02, _yaw(10.0))
+    history.append(10.02, _yaw(50.0))  # same reading time
+    history.append(10.01, _yaw(50.0))  # older than the newest
+
+    assert [t for t, _ in history._entries] == [10.00, 10.02]
+    rotation = history.at(10.01)
+    assert rotation is not None and _yaw_of(rotation) == pytest.approx(5.0, abs=0.01)
