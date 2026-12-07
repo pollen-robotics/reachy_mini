@@ -56,7 +56,6 @@ from reachy_mini.utils.interpolation import (
     time_trajectory,
 )
 from reachy_mini.vision.face_tracking import FaceTracker
-from reachy_mini.vision.look_at import default_head_to_camera_transform
 
 # Gaze trim added to lower head-tracking aim pitch. This pose feels better
 # (subjective) and also improves the orientation of the microphone when
@@ -257,7 +256,6 @@ class Backend:
         self._tracker: FaceTracker | None = None
         self._tracking_lock = threading.Lock()
         self._face_target = FaceTarget()
-        self.T_head_cam = default_head_to_camera_transform()
 
         # Monotonic sequence number stamped on every pushed pose frame so the
         # client can drop out-of-order/stale frames that arrive on the
