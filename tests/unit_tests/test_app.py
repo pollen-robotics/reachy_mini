@@ -8,7 +8,8 @@ import pytest
 import uvicorn
 
 from reachy_mini import ReachyMiniApp
-from reachy_mini.apps import AppInfo, SourceKind, manager
+from reachy_mini.apps import DAEMON_PORT_ENV, AppInfo, SourceKind, manager
+from reachy_mini.apps import app as app_module
 from reachy_mini.apps.manager import AppManager, AppState
 from reachy_mini.apps.sources import local_common_venv
 from reachy_mini.daemon.app.main import Args, create_app
@@ -261,3 +262,104 @@ def test_settings_app_rejects_cross_site_requests(
     assert client.post("/play_sound").status_code == 200
     assert client.post("/play_sound", headers={"origin": "https://evil.example"}).status_code == 403
     assert client.post("/play_sound", headers={"host": "evil.example"}).status_code == 400
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("daemon_port", "expected"), [(8001, "8001"), (0, None)])
+async def test_start_app_passes_the_daemon_port(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    daemon_port: int,
+    expected: str | None,
+) -> None:
+    """The app subprocess learns which port the daemon that started it listens on.
+
+    Port 0 (an OS-assigned port) is not passed on, and a value inherited from
+    the daemon's own environment is never forwarded instead.
+    """
+    monkeypatch.setenv(DAEMON_PORT_ENV, "9999")
+    captured_env: dict[str, str] = {}
+
+    class _FakeProcess:
+        returncode = 0
+        pid = os.getpid()
+
+        def __init__(self) -> None:
+            self.stdout = asyncio.StreamReader()
+            self.stderr = asyncio.StreamReader()
+            self.stdout.feed_eof()
+            self.stderr.feed_eof()
+
+        async def wait(self) -> int:
+            return 0
+
+    async def fake_exec(*args: object, **kwargs: object) -> _FakeProcess:
+        captured_env.update(kwargs["env"])  # type: ignore[arg-type]
+        return _FakeProcess()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(manager, "_running_apps_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        local_common_venv, "get_app_module", lambda *a, **k: "some_app.main"
+    )
+    monkeypatch.setattr(
+        local_common_venv, "get_app_python", lambda *a, **k: "/apps_venv/bin/python"
+    )
+
+    app_mngr = AppManager(daemon_port=daemon_port)
+    await app_mngr.start_app("some_app")
+    try:
+        assert captured_env, "subprocess was never launched"
+        assert captured_env.get(DAEMON_PORT_ENV) == expected
+    finally:
+        await app_mngr.stop_current_app()
+
+
+@pytest.mark.parametrize(
+    ("env_value", "expected_port"),
+    [(None, 8000), ("8001", 8001), ("not-a-port", 8000), ("70000", 8000)],
+)
+def test_app_connects_to_the_daemon_port(
+    monkeypatch: pytest.MonkeyPatch,
+    env_value: str | None,
+    expected_port: int,
+) -> None:
+    """An app looks for and connects to the daemon on the port the daemon passed."""
+    if env_value is None:
+        monkeypatch.delenv(DAEMON_PORT_ENV, raising=False)
+    else:
+        monkeypatch.setenv(DAEMON_PORT_ENV, env_value)
+
+    checked_ports: list[int] = []
+
+    def fake_check(port: int = 8000, timeout: float = 0.5) -> bool:
+        checked_ports.append(port)
+        return True
+
+    monkeypatch.setattr(
+        ReachyMiniApp, "_check_daemon_on_localhost", staticmethod(fake_check)
+    )
+
+    connect_kwargs: dict[str, object] = {}
+
+    class _FakeReachyMini:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            connect_kwargs.update(kwargs)
+
+        def __enter__(self) -> "_FakeReachyMini":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+    monkeypatch.setattr(app_module, "ReachyMini", _FakeReachyMini)
+
+    class NoopApp(ReachyMiniApp):
+        def run(self, reachy_mini, stop_event) -> None:  # type: ignore[no-untyped-def]
+            pass
+
+    NoopApp().wrapped_run()
+
+    assert checked_ports == [expected_port]
+    assert connect_kwargs["port"] == expected_port
+    assert connect_kwargs["connection_mode"] == "localhost_only"

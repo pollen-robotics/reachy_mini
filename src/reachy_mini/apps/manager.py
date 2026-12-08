@@ -20,7 +20,7 @@ from reachy_mini.daemon.telemetry import app_id_for, telemetry
 from reachy_mini.io.protocol import MotorControlMode
 from reachy_mini.utils.interpolation import distance_between_poses
 
-from . import AppInfo, SourceKind
+from . import DAEMON_PORT_ENV, AppInfo, SourceKind
 from .sources import hf_space, local_common_venv
 
 if TYPE_CHECKING:
@@ -97,14 +97,26 @@ class AppManager:
         wireless_version: bool = False,
         desktop_app_daemon: bool = False,
         daemon: Optional["Daemon"] = None,
+        daemon_port: int = 8000,
     ) -> None:
-        """Initialize the AppManager."""
+        """Initialize the AppManager.
+
+        Args:
+            wireless_version: Whether the daemon runs on a Reachy Mini Wireless.
+            desktop_app_daemon: Whether the daemon was started by the desktop app.
+            daemon: The daemon the apps drive.
+            daemon_port: Port of the daemon's FastAPI server, passed to the apps
+                it starts so they connect to this daemon. 0 (an OS-assigned
+                port) is not passed on.
+
+        """
         self.current_app = None  # type: RunningApp | None
         self.logger = logging.getLogger("reachy_mini.apps.manager")
         self.wireless_version = wireless_version
         self.desktop_app_daemon = desktop_app_daemon
         self.running_on_wireless = wireless_version
         self.daemon = daemon
+        self.daemon_port = daemon_port
         self._kill_orphaned_apps()
 
     def _kill_orphaned_apps(self) -> None:
@@ -299,6 +311,13 @@ class AppManager:
                 "GST_PYTHONPATH_1_0",
             ):
                 app_env.pop(key, None)
+
+            # Tell the app which port this daemon listens on, so that it
+            # connects to this daemon and not to one on the default port.
+            if self.daemon_port > 0:
+                app_env[DAEMON_PORT_ENV] = str(self.daemon_port)
+            else:
+                app_env.pop(DAEMON_PORT_ENV, None)
 
             self.logger.getChild("runner").info(f"Starting app {app_name}")
             process = await asyncio.create_subprocess_exec(
