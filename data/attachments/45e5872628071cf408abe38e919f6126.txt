@@ -1,0 +1,1 @@
+ERROR    logs_job_288fc2c4-27b0-4162-b4cd-a16e0f5f50cb:bg_job_register.py:107 Job 'remove' failed with error: uninstall failed

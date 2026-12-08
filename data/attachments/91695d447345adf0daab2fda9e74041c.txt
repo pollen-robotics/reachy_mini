@@ -1,0 +1,2 @@
+INFO     reachy_mini.daemon.backend.abstract:abstract.py:127 Using AnalyticalKinematics kinematics engine
+INFO     reachy_mini.daemon.backend.abstract:abstract.py:800 play_move cancelled, exiting playback loop
