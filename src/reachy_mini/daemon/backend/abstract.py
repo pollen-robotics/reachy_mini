@@ -43,6 +43,7 @@ from reachy_mini.utils.rotation import Rotation as R
 if typing.TYPE_CHECKING:
     from reachy_mini.kinematics import AnyKinematics
 # MediaManager no longer used here — play_sound delegated to GstMediaServer
+from reachy_mini.daemon.backend.body_follow import BodyFollow
 from reachy_mini.media.audio_doa import AudioDoA
 from reachy_mini.motion.goto import GotoMove
 from reachy_mini.motion.move import Move
@@ -240,6 +241,15 @@ class Backend:
         self._tracking_p = 0.15
         self._tracking_max_step_rad = float(np.radians(1.8))
         self._tracking_lost_timeout = 2.0
+        # Optional: the body turns to catch up with the head while tracking
+        # (see body_follow.py). Off by default; the offset is added to the
+        # body yaw the client or a move asks for.
+        self._body_follow = BodyFollow()
+        self._body_follow_enabled = False
+        self._body_follow_offset = 0.0
+        self._body_follow_client_yaw: float | None = None
+        self._body_follow_quiet_since = 0.0
+        self._tracking_last_step: float | None = None
         self._tracking_aim: Annotated[NDArray[np.float64], (4, 4)] | None = None
         self._tracking_aim_rpy: tuple[float, float, float] | None = None
         self._tracking_target_rpy: tuple[float, float, float] | None = None
@@ -321,8 +331,25 @@ class Backend:
             # Same thread, but a sibling task rather than a nested call.
             self._play_move_lock.release()
             return False
+        if self._active_move_depth == 0:
+            self._fold_body_follow_offset()
         self._active_move_depth += 1
         return True
+
+    def _fold_body_follow_offset(self) -> None:
+        """Hand the body to a starting move exactly where it is.
+
+        The follow offset is folded into the client's body target, so the
+        commanded body does not move, and body following stays off until the
+        move ends.
+        """
+        offset = self._body_follow_offset
+        self._body_follow.reset()
+        self._body_follow_offset = 0.0
+        if offset != 0.0:
+            base = self.target_body_yaw if self.target_body_yaw is not None else 0.0
+            self.target_body_yaw = float(base) + offset
+            self.ik_required = True
 
     def _end_move(self) -> None:
         """Release the move guard; paired with every successful _try_start_move()."""
@@ -450,6 +477,7 @@ class Backend:
 
         if body_yaw is None:
             body_yaw = self.target_body_yaw if self.target_body_yaw is not None else 0.0
+        body_yaw = float(body_yaw) + self._body_follow_offset
 
         aim = self._tracking_aim
         if aim is not None and self._tracking_weight > 0.0:
@@ -564,9 +592,17 @@ class Backend:
         self._speech_offsets = offsets
         self.ik_required = True
 
-    def enable_head_tracking(self, weight: float = 1.0) -> bool:
-        """Enable head tracking; ``weight`` 0 pauses the worker without stopping it."""
+    def enable_head_tracking(
+        self, weight: float = 1.0, follow_with_body: bool | None = None
+    ) -> bool:
+        """Enable head tracking; ``weight`` 0 pauses the worker without stopping it.
+
+        ``follow_with_body`` turns the body to catch up with the head (see
+        ``body_follow.py``); None keeps the current choice (off by default).
+        """
         with self._tracking_lock:
+            if follow_with_body is not None:
+                self._body_follow_enabled = bool(follow_with_body)
             self._tracking_requested_weight = min(max(float(weight), 0.0), 1.0)
             if self._media_server is None:
                 self.logger.warning("Cannot enable head tracking: no camera available")
@@ -678,6 +714,15 @@ class Backend:
             if self._tracking_aim_rpy is None:
                 self._tracking_aim_rpy = self._pose_rpy(self.get_current_head_pose())
             max_step = self._tracking_max_step_rad
+            last_step, self._tracking_last_step = self._tracking_last_step, now
+            if face_lost and self._body_follow_enabled:
+                # The body follows the head to much larger angles: return to
+                # the front slowly, whatever the control rate.
+                dt = 0.0 if last_step is None else min(max(now - last_step, 0.0), 0.1)
+                max_step = min(
+                    max_step,
+                    math.radians(self._body_follow.settings.loss_return_deg_s) * dt,
+                )
             roll, pitch, yaw = (
                 current
                 + min(
@@ -705,6 +750,55 @@ class Backend:
     def get_tracked_face(self) -> FaceTarget:
         """Return the latest face target observed by daemon-side tracking."""
         return self._face_target
+
+    def step_body_follow(self) -> None:
+        """Turn the body to catch up with the tracking aim (one control tick).
+
+        Runs after ``step_head_tracking``, only while face tracking is on and
+        active. It never adds to a body command: when a daemon move runs or
+        the client's body target changes, following stops (a client's new
+        target applies exactly as sent) and resumes calmly once body commands
+        have stopped for the discomfort delay. While tracking is paused the
+        body holds; when tracking or the option stops, it eases back to the
+        client's yaw; with motors off it is released at once.
+        """
+        now = time.monotonic()
+        with self._tracking_lock:
+            enabled = self._body_follow_enabled and self._tracking_enabled
+            aim = self._tracking_aim_rpy
+            paused = self._tracking_requested_weight <= 0.0
+        try:
+            motors_on = self.get_motor_control_mode() == MotorControlMode.Enabled
+        except Exception:  # unknown counts as off: nothing is turned
+            motors_on = False
+
+        client = (
+            float(self.target_body_yaw) if self.target_body_yaw is not None else 0.0
+        )
+        previous, self._body_follow_client_yaw = self._body_follow_client_yaw, client
+        changed = previous is not None and abs(client - previous) > math.radians(0.5)
+        if changed and not self.is_move_running:
+            # A client body command: it applies as sent, nothing added.
+            self._body_follow.reset()
+        if changed or self.is_move_running:
+            self._body_follow_quiet_since = now
+        quiet = (
+            now - self._body_follow_quiet_since
+            >= self._body_follow.settings.discomfort_delay_s
+        )
+
+        if not motors_on:
+            offset = self._body_follow.step(now, None, False, False)
+        elif not enabled:
+            offset = self._body_follow.step(now, None, False, True)
+        elif paused or not quiet or self.is_move_running:
+            offset = self._body_follow.hold(now)
+        else:
+            head_yaw = None if aim is None else aim[2]
+            offset = self._body_follow.step(now, head_yaw, True, True)
+        if offset != self._body_follow_offset or offset != 0.0:
+            self.ik_required = True
+        self._body_follow_offset = offset
 
     def set_target_head_joint_current(
         self,

@@ -503,6 +503,7 @@ class SetHeadTrackingCmd(BaseModel):
     type: Literal["set_head_tracking"] = "set_head_tracking"
     enabled: bool
     weight: float = Field(default=1.0, ge=0.0, le=1.0)
+    follow_with_body: bool | None = None
 
 
 class GetTrackedFaceCmd(BaseModel):

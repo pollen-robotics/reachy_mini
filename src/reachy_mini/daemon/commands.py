@@ -271,7 +271,12 @@ class CommandServer:
 
         elif isinstance(cmd, SetHeadTrackingCmd):
             if cmd.enabled:
-                enabled = self.backend.enable_head_tracking(weight=cmd.weight)
+                if cmd.follow_with_body is None:
+                    enabled = self.backend.enable_head_tracking(weight=cmd.weight)
+                else:
+                    enabled = self.backend.enable_head_tracking(
+                        weight=cmd.weight, follow_with_body=cmd.follow_with_body
+                    )
                 send_response(
                     {
                         "status": "ok" if enabled else "unavailable",

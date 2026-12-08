@@ -241,6 +241,7 @@ class RobotBackend(Backend):
                 self._present_head_pose_time = read_time
 
                 self.step_head_tracking()
+                self.step_body_follow()
 
                 # Update the target head joint positions from IK if necessary
                 # - does nothing if the targets did not change
