@@ -1,1 +1,1 @@
-{"id":"d520fdc0e79ff17ff4d0e402208accbe.d41d8cd98f00b204e9800998ecf8427e","fullName":"tests.unit_tests.test_backend_process_command#test_set_automatic_body_yaw","name":"test_set_automatic_body_yaw","status":"passed","testResultsByEnv":{"default":"60e65b02dac94bfd6d86abf92702aa76"}}
+{"id":"d520fdc0e79ff17ff4d0e402208accbe.d41d8cd98f00b204e9800998ecf8427e","fullName":"tests.unit_tests.test_backend_process_command#test_set_automatic_body_yaw","name":"test_set_automatic_body_yaw","status":"passed","testResultsByEnv":{"default":"5c2904ac3727937732ce2b94339aea77"}}
