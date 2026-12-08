@@ -78,13 +78,7 @@ async def test_wake_up_stands_down_when_already_awake_at_init() -> None:
 
 @pytest.mark.asyncio
 async def test_wake_up_stands_down_despite_calibration_residual() -> None:
-    """A goto's interpolation tail (< atol) must not defeat the stand-down.
-
-    The predicate compares commanded targets exactly so hardware residual is
-    out of the picture, but the target itself lands one eased tick short of
-    the endpoint (play_move never evaluates at t=duration). That tail must
-    stay inside INIT_TARGET_ATOL.
-    """
+    """A commanded pose within INIT_TARGET_ATOL still counts as awake."""
     near_init = Backend.INIT_HEAD_POSE.copy()
     near_init[0, 3] += 0.005  # half the atol
     fake = _fake_backend(

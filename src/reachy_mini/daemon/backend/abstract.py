@@ -770,7 +770,7 @@ class Backend:
             elif move.sound_path is not None and audio_lead_s == 0:
                 self.play_sound(str(move.sound_path))
 
-            t0 = time.time()
+            t0 = time.monotonic()
             # Negative audio_lead_s: schedule sound to fire mid-loop,
             # |audio_lead_s| seconds after t0. We hold a reference to
             # the background task so the finally block can cancel it
@@ -795,14 +795,19 @@ class Backend:
                 delayed_sound_task = asyncio.create_task(_delayed_sound())
             interrupted = False
             try:
-                while time.time() - t0 < move.duration:
+                duration = move.duration
+                while duration > 0:
                     if self._stop_move_requested or (
                         cancel_token is not None and cancel_token.cancelled
                     ):
                         self.logger.info("play_move cancelled, exiting playback loop")
                         interrupted = True
                         break
-                    t = time.time() - t0
+                    tick_start = time.monotonic()
+                    t = min(tick_start - t0, duration)
+                    if t == duration and not isinstance(move, GotoMove):
+                        # Recorded moves require t strictly below their last timestamp.
+                        break
 
                     head, antennas, body_yaw = move.evaluate(t)
                     if head is not None:
@@ -812,7 +817,9 @@ class Backend:
                     if antennas is not None:
                         self.set_target_antenna_joint_positions(antennas)
 
-                    elapsed = time.time() - t0 - t
+                    if t == duration:
+                        break
+                    elapsed = time.monotonic() - tick_start
                     if elapsed < sleep_period:
                         await asyncio.sleep(sleep_period - elapsed)
                     else:
@@ -912,9 +919,9 @@ class Backend:
             else start_antennas
         )
 
-        t0 = time.time()
-        while time.time() - t0 < duration:
-            t = time.time() - t0
+        t0 = time.monotonic()
+        while True:
+            t = min(time.monotonic() - t0, duration)
 
             interp_time = time_trajectory(t / duration, method=method)
 
@@ -925,6 +932,8 @@ class Backend:
 
             self.set_target_head_joint_positions(head_joint)
             self.set_target_antenna_joint_positions(antennas_joint)
+            if t == duration:
+                break
             await asyncio.sleep(0.01)
 
     def set_recording_publisher(self, publisher: Publisher) -> None:
@@ -1134,9 +1143,7 @@ class Backend:
         ]
     )
 
-    # Bounds the goto interpolation tail, not the hardware: play_move never
-    # evaluates a move at exactly t=duration, so the last written target sits
-    # a (velocity-eased) tick short of the commanded endpoint.
+    # Tolerance on the commanded init pose, independent of hardware feedback.
     INIT_TARGET_ATOL: float = 1e-2
 
     # Radius (magic units) around SLEEP_HEAD_POSE within which the robot counts
