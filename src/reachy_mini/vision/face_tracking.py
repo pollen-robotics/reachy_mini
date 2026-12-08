@@ -150,11 +150,23 @@ def _area(face: Face) -> float:
     return face.bbox[2] * face.bbox[3]
 
 
+# Aim at the middle of the box's bottom third (about the mouth): aiming at the
+# eyes or nose looks like the robot stares at the hairline, as its camera sits
+# above where people read its gaze.
+_AIM_HEIGHT = 5 / 6
+
+
+def _aim_pixel(face: Face) -> tuple[float, float]:
+    """Return the aim point in pixels: the middle of the box's bottom third."""
+    x, y, w, h = face.bbox
+    return x + w / 2, y + h * _AIM_HEIGHT
+
+
 def _center(face: Face, width: int, height: int) -> tuple[float, float]:
-    # Aim at the nose, because centering on the eye midpoint makes the robot look slightly above.
+    u, v = _aim_pixel(face)
     return (
-        face.nose[0] / max(width - 1, 1) * 2 - 1,
-        face.nose[1] / max(height - 1, 1) * 2 - 1,
+        u / max(width - 1, 1) * 2 - 1,
+        v / max(height - 1, 1) * 2 - 1,
     )
 
 
@@ -436,9 +448,10 @@ class _DetectionWorker:
             # pixel cannot become an absolute angle, so report a miss.
             self._publish(detected=False)
             return
+        u, v = _aim_pixel(face)
         target_pose = look_at_image_pose(
-            u=face.nose[0],
-            v=face.nose[1],
+            u=u,
+            v=v,
             K=camera_matrix,
             D=distortion,
             T_world_head=head_pose,

@@ -57,11 +57,6 @@ from reachy_mini.utils.interpolation import (
 )
 from reachy_mini.vision.face_tracking import FaceTracker
 
-# Gaze trim added to lower head-tracking aim pitch. This pose feels better
-# (subjective) and also improves the orientation of the microphone when
-# speaking to it.
-_TRACKING_PITCH_TRIM_RAD = float(np.radians(15.0))
-
 # Set while a play_move runs, so a nested play_move (the initial goto) can tell
 # itself apart from a sibling task re-entering the RLock on the same loop.
 _IN_MOVE: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -656,7 +651,7 @@ class Backend:
                         )
                         self._tracking_target_rpy = (
                             float(roll),
-                            float(pitch) + _TRACKING_PITCH_TRIM_RAD,
+                            float(pitch),
                             float(yaw),
                         )
                         self._tracking_weight = self._tracking_requested_weight

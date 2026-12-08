@@ -342,8 +342,8 @@ def test_enable_head_tracking_weight_zero_pauses_without_stopping() -> None:
     assert tracker.stopped is False
 
 
-def test_tracking_aim_pitches_down_by_the_trim() -> None:
-    """A detector target looking straight ahead becomes a 15 degree look-down."""
+def test_tracking_aims_straight_at_a_centered_face() -> None:
+    """A detector target looking straight ahead keeps that aim: no pitch trim."""
     backend = _make_backend()
     backend._tracking_enabled = True
     backend._tracker = DummyTracker(target=_detected_target(yaw=0.2))
@@ -353,7 +353,7 @@ def test_tracking_aim_pitches_down_by_the_trim() -> None:
     assert backend._tracking_target_rpy is not None
     roll, pitch, yaw = backend._tracking_target_rpy
     assert abs(roll) < 1e-9
-    assert abs(pitch - np.radians(15.0)) < 1e-9
+    assert abs(pitch) < 1e-9
     assert abs(yaw - 0.2) < 1e-9
 
 
