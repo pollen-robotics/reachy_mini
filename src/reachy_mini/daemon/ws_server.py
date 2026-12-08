@@ -21,7 +21,7 @@ from typing import Any
 import numpy as np
 from fastapi import WebSocket, WebSocketDisconnect
 
-from reachy_mini.daemon.backend.abstract import Backend
+from reachy_mini.daemon.commands import CommandServer
 from reachy_mini.daemon.telemetry import telemetry
 from reachy_mini.io.abstract import AbstractServer
 from reachy_mini.io.protocol import (
@@ -40,9 +40,10 @@ logger = logging.getLogger(__name__)
 class WSServer(AbstractServer):
     """WebSocket server for Reachy Mini."""
 
-    def __init__(self, backend: Backend) -> None:
+    def __init__(self, commands: CommandServer) -> None:
         """Initialize the WebSocket server."""
-        self.backend = backend
+        self.commands = commands
+        self.backend = commands.backend
         self._cmd_event = threading.Event()
         self._client_connected_event = threading.Event()
 
@@ -66,11 +67,11 @@ class WSServer(AbstractServer):
         self.backend.set_imu_publisher(publisher)
         self.backend.set_recording_publisher(publisher)
 
-        # The backend uses this to broadcast unsolicited messages
+        # The command layer uses this to broadcast unsolicited messages
         # (e.g. play_uploaded_move start / end events) to every WS
         # client. WebRTC peers are reached through the parallel
-        # send_data_message path the backend already owns.
-        self.backend.set_ws_broadcast_callback(self._broadcast)
+        # send_data_message path the command layer already owns.
+        self.commands.set_ws_broadcast_callback(self._broadcast)
 
     def stop(self) -> None:
         """Stop the WebSocket server."""
@@ -80,10 +81,6 @@ class WSServer(AbstractServer):
     def client_connected_event(self) -> threading.Event:
         """Return the event that is set when a new client is registered."""
         return self._client_connected_event
-
-    # ------------------------------------------------------------------
-    # Broadcasting
-    # ------------------------------------------------------------------
 
     def _broadcast(self, msg: str) -> None:
         """Thread-safe broadcast to all connected client queues."""
@@ -110,10 +107,6 @@ class WSServer(AbstractServer):
         Called from the daemon's 1 Hz status thread.
         """
         self._broadcast(json_str)
-
-    # ------------------------------------------------------------------
-    # WebSocket client handler (called from the FastAPI router)
-    # ------------------------------------------------------------------
 
     async def handle_client(self, websocket: WebSocket) -> None:
         """Handle a single SDK WebSocket client connection."""
@@ -167,16 +160,13 @@ class WSServer(AbstractServer):
             else:
                 self._handle_command(msg)
 
-    # ------------------------------------------------------------------
-    # Command handling (delegates to Backend.process_command)
-    # ------------------------------------------------------------------
-
     def _handle_command(self, cmd: AnyCommand) -> None:
-        """Dispatch a validated command through Backend.process_command."""
+        """Dispatch a validated command through CommandServer.process_command."""
+
         def send(resp: dict[str, Any]) -> None:
             pass  # SDK commands are fire-and-forget
 
-        self.backend.process_command(cmd, send_response=send)
+        self.commands.process_command(cmd, send_response=send)
         self._cmd_event.set()
 
     async def _handle_task_request(self, task_req: TaskRequest) -> None:

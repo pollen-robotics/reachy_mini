@@ -51,6 +51,10 @@
       title: Bluetooth tools
   title: Mobile app
 - sections:
+    - local: accessories/nfc_hats
+      title: NFC Hats
+  title: Accessories
+- sections:
     - local: SDK/readme
       title: SDK Overview
     - local: SDK/installation

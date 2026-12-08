@@ -69,7 +69,7 @@ async def test_broadcast_schedules_nothing_after_last_client_disconnects() -> No
     connection, and each _broadcast call paid a call_soon_threadsafe (loop
     lock + self-pipe write) just to iterate an empty client set.
     """
-    server = WSServer(backend=MagicMock())
+    server = WSServer(commands=MagicMock())
 
     ws = FakeWebSocket()
     ws.disconnect()  # receive_text raises immediately: connect then disconnect
@@ -91,7 +91,7 @@ async def test_broadcast_schedules_nothing_after_last_client_disconnects() -> No
 @pytest.mark.asyncio
 async def test_broadcast_delivers_to_connected_client() -> None:
     """A connected client still receives broadcast messages."""
-    server = WSServer(backend=MagicMock())
+    server = WSServer(commands=MagicMock())
 
     ws = FakeWebSocket()
     client_task = asyncio.create_task(server.handle_client(cast(WebSocket, ws)))
@@ -113,7 +113,7 @@ async def test_broadcast_delivers_to_connected_client() -> None:
 @pytest.mark.asyncio
 async def test_broadcast_before_any_client_is_noop() -> None:
     """Before the first connection there is no loop, so _broadcast returns."""
-    server = WSServer(backend=MagicMock())
+    server = WSServer(commands=MagicMock())
     server._broadcast('{"type": "status"}')  # must not raise
 
 
@@ -124,7 +124,7 @@ async def test_new_client_receives_status_without_waiting_for_tick() -> None:
     It used to sleep 1 s between publishes, so ReachyMini() waited up to 1 s
     for its first status during media setup.
     """
-    server = WSServer(backend=MagicMock())
+    server = WSServer(commands=MagicMock())
     daemon = Daemon(no_media=True)
     daemon.ws_server = server
     reads: list[float] = []

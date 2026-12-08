@@ -26,14 +26,16 @@ def _up(z: float) -> np.ndarray:
 
 
 @pytest.mark.asyncio
-async def test_sibling_goto_on_same_loop_is_rejected(sim_backend: Any) -> None:
+async def test_sibling_goto_on_same_loop_is_rejected(
+    sim_backend: Any, sim_commands: Any
+) -> None:
     """A second goto on the same loop errors instead of running alongside."""
     replies: list[dict] = []
     first = asyncio.create_task(
-        sim_backend._async_goto(replies.append, _up(0.01), None, 1.0, None)
+        sim_commands._async_goto(replies.append, _up(0.01), None, 1.0, None)
     )
     await asyncio.sleep(0.05)
-    await sim_backend._async_goto(replies.append, _up(-0.01), None, 0.2, None)
+    await sim_commands._async_goto(replies.append, _up(-0.01), None, 0.2, None)
     assert sim_backend._active_move_depth == 1
     await first
 
@@ -45,14 +47,16 @@ async def test_sibling_goto_on_same_loop_is_rejected(sim_backend: Any) -> None:
 
 
 @pytest.mark.asyncio
-async def test_goto_from_another_thread_is_rejected(sim_backend: Any) -> None:
+async def test_goto_from_another_thread_is_rejected(
+    sim_backend: Any, sim_commands: Any
+) -> None:
     """A goto from another thread errors instead of answering completed."""
     replies: list[dict] = []
     first = asyncio.create_task(sim_backend.goto_target(head=_up(0.01), duration=1.0))
     await asyncio.sleep(0.05)
     other = threading.Thread(
         target=lambda: asyncio.run(
-            sim_backend._async_goto(replies.append, _up(-0.01), None, 0.2, None)
+            sim_commands._async_goto(replies.append, _up(-0.01), None, 0.2, None)
         )
     )
     other.start()
@@ -75,7 +79,9 @@ async def test_nested_initial_goto_still_runs(sim_backend: Any) -> None:
 
 
 @pytest.mark.asyncio
-async def test_goto_between_wake_up_steps_is_rejected(sim_backend: Any) -> None:
+async def test_goto_between_wake_up_steps_is_rejected(
+    sim_backend: Any, sim_commands: Any
+) -> None:
     """A client goto can't slip between wake_up's gotos and abort it halfway."""
     woke = MagicMock()
     sim_backend._on_wake_up_callback = woke
@@ -83,7 +89,7 @@ async def test_goto_between_wake_up_steps_is_rejected(sim_backend: Any) -> None:
     wake = asyncio.create_task(sim_backend.wake_up(force=True))
     await asyncio.sleep(0.15)  # past wake_up's initial 0.1 s settle
     while not wake.done():
-        await sim_backend._async_goto(replies.append, None, [0.1, -0.1], 0.05, None)
+        await sim_commands._async_goto(replies.append, None, [0.1, -0.1], 0.05, None)
         await asyncio.sleep(0.01)
     await wake
 
@@ -97,27 +103,27 @@ async def test_goto_between_wake_up_steps_is_rejected(sim_backend: Any) -> None:
 
 @pytest.mark.asyncio
 async def test_uploaded_move_while_busy_is_kept_for_retry(
-    sim_backend: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    sim_backend: Any, sim_commands: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     """No started broadcast when a move already runs; the upload stays playable."""
     sent: list[dict] = []
     monkeypatch.setattr(
-        sim_backend, "broadcast_to_all_clients", lambda p: sent.append(json.loads(p))
+        sim_commands, "broadcast_to_all_clients", lambda p: sent.append(json.loads(p))
     )
     audio = tmp_path / "a.wav"
     audio.write_bytes(b"x")
     move = MagicMock()
-    sim_backend._uploaded_moves["m1"] = move
-    sim_backend._uploaded_audios["m1"] = str(audio)
+    sim_commands._uploaded_moves["m1"] = move
+    sim_commands._uploaded_audios["m1"] = str(audio)
     sim_backend._active_move_depth = 1
 
-    await sim_backend._async_play_uploaded_move(PlayUploadedMoveCmd(upload_id="m1"))
+    await sim_commands._async_play_uploaded_move(PlayUploadedMoveCmd(upload_id="m1"))
 
     assert sent == [
         {"type": "play_uploaded_move", "upload_id": "m1", "error": MOVE_BUSY_ERROR}
     ]
-    assert sim_backend._uploaded_moves["m1"] is move
-    assert sim_backend._uploaded_audios["m1"] == str(audio)
+    assert sim_commands._uploaded_moves["m1"] is move
+    assert sim_commands._uploaded_audios["m1"] == str(audio)
     assert audio.exists()
 
 
@@ -136,7 +142,7 @@ def test_sdk_raises_move_busy_error() -> None:
 
 @pytest.mark.asyncio
 async def test_recorded_move_while_busy_is_not_acked(
-    sim_backend: Any, monkeypatch: pytest.MonkeyPatch
+    sim_backend: Any, sim_commands: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """play_recorded_move answers an error instead of ok when a move already runs."""
     import reachy_mini.motion.recorded_move as recorded_move
@@ -145,7 +151,7 @@ async def test_recorded_move_while_busy_is_not_acked(
     sim_backend._active_move_depth = 1
     replies: list[dict] = []
 
-    await sim_backend._async_play_recorded_move(
+    await sim_commands._async_play_recorded_move(
         PlayRecordedMoveCmd(move_name="happy", dataset_name="d"), replies.append
     )
 

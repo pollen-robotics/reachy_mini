@@ -44,6 +44,7 @@ from reachy_mini.daemon.app.startup_app import (
     apply_startup_app,
     ensure_startup_app_installed,
 )
+from reachy_mini.daemon.utils import get_ip_address
 from reachy_mini.io.jsonrpc import (
     JsonRpcError,
     RpcErrorResponse,
@@ -157,6 +158,16 @@ class JsonRpcRelay:
 
     # -- apps.* (daemon-local) --------------------------------------------
 
+    def _lan_host(self) -> str | None:
+        """Return the robot's Wi-Fi address, or None off a wireless robot.
+
+        Read on each call rather than from the daemon status: the address
+        can change under a running daemon (DHCP renewal, roaming).
+        """
+        if self._daemon is None or not self._daemon.wireless_version:
+            return None
+        return get_ip_address()
+
     async def _handle_apps(self, req: RpcRequest, reply: Reply) -> None:
         verb = req.method.split(".", 1)[1] if "." in req.method else ""
         if verb == "start":
@@ -197,7 +208,8 @@ class JsonRpcRelay:
             result = _status_dict(status)
         elif verb == "list_installed":
             installed = await self._apps.list_available_apps(SourceKind.INSTALLED)
-            result = {"apps": [_installed_dict(a) for a in installed]}
+            lan_host = self._lan_host()
+            result = {"apps": [_installed_dict(a, lan_host) for a in installed]}
         elif verb == "install_space":
             space_id = _required_str(req, "space_id")
             async with self._job_start_lock:
@@ -702,8 +714,47 @@ def _required_str(req: RpcRequest, key: str) -> str:
     return value
 
 
-def _installed_dict(app: AppInfo) -> dict[str, Any]:
-    """Serialize an installed app, without the bulky raw Space metadata."""
+# Wildcard hosts: the app listens on every interface, the Wi-Fi one included.
+_WILDCARD_HOSTS = frozenset({"0.0.0.0", "::"})
+# Loopback hosts: the app listens on the robot alone, so no LAN client gets in.
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _lan_url(url: Any, lan_host: str | None) -> str | None:
+    """Return ``url`` as a client on the robot's LAN reaches it.
+
+    Apps serve their web UI on the host named in ``custom_app_url``. A
+    wildcard host (``0.0.0.0``) listens on Wi-Fi too but can't be opened as
+    is: swap it for the robot's Wi-Fi address, keeping the scheme, port and
+    path. A loopback host never answers from the LAN, so there is no URL to
+    give. A URL that already names a real host is returned unchanged.
+    """
+    if not isinstance(url, str) or not url:
+        return None
+    try:
+        p = urlparse(url)
+        port = p.port
+    except ValueError:
+        return None
+    if p.scheme not in ("http", "https") or not p.hostname:
+        return None
+    if p.hostname in _LOOPBACK_HOSTS:
+        return None
+    if p.hostname not in _WILDCARD_HOSTS:
+        return url
+    if lan_host is None:
+        return None
+    netloc = lan_host if port is None else f"{lan_host}:{port}"
+    return p._replace(netloc=netloc).geturl()
+
+
+def _installed_dict(app: AppInfo, lan_host: str | None = None) -> dict[str, Any]:
+    """Serialize an installed app, without the bulky raw Space metadata.
+
+    ``custom_app_lan_url`` is the app's web UI as a LAN client opens it
+    (see ``_lan_url``), or None when the app serves none or the robot has
+    no Wi-Fi address.
+    """
     extra = app.extra or {}
     card = extra.get("cardData")
     card = card if isinstance(card, dict) else {}
@@ -717,6 +768,7 @@ def _installed_dict(app: AppInfo) -> dict[str, Any]:
         "emoji": card.get("emoji"),
         "private": bool(extra.get("private")),
         "custom_app_url": extra.get("custom_app_url"),
+        "custom_app_lan_url": _lan_url(extra.get("custom_app_url"), lan_host),
     }
 
 

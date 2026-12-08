@@ -302,14 +302,17 @@ def test_router_get_and_put(
 
 @pytest.mark.asyncio
 async def test_data_channel_get_and_set(
-    client: tm.Telemetry, monkeypatch: pytest.MonkeyPatch, sim_backend: Any
+    client: tm.Telemetry,
+    monkeypatch: pytest.MonkeyPatch,
+    sim_backend: Any,
+    sim_commands: Any,
 ) -> None:
     """The data channel reads and toggles the choice like the HTTP API."""
     monkeypatch.setattr(tm, "telemetry", client)
     responses: list[dict[str, Any]] = []
 
-    sim_backend.process_command(GetTelemetryCmd(), send_response=responses.append)
-    sim_backend.process_command(
+    sim_commands.process_command(GetTelemetryCmd(), send_response=responses.append)
+    sim_commands.process_command(
         SetTelemetryCmd(enabled=False), send_response=responses.append
     )
     for _ in range(100):
@@ -477,15 +480,18 @@ def test_moves_are_named_only_for_pollen_libraries(
 
 
 def test_client_hello_over_the_data_channel(
-    client: tm.Telemetry, monkeypatch: pytest.MonkeyPatch, sim_backend: Any
+    client: tm.Telemetry,
+    monkeypatch: pytest.MonkeyPatch,
+    sim_backend: Any,
+    sim_commands: Any,
 ) -> None:
     """The backend routes a WebRTC hello to telemetry, and peer loss ends it."""
     monkeypatch.setattr(tm, "telemetry", client)
     _start(client)
     hello = ClientHelloCmd(client="web/1.2.0", app="pollen-robotics/emotions")
-    sim_backend.process_command(hello, send_response=lambda r: None, peer_id="p1")
-    sim_backend.process_command(hello, send_response=lambda r: None)  # no peer
-    sim_backend._on_peer_disconnect("p1")
+    sim_commands.process_command(hello, send_response=lambda r: None, peer_id="p1")
+    sim_commands.process_command(hello, send_response=lambda r: None)  # no peer
+    sim_commands._on_peer_disconnect("p1")
     assert len(_props(client, "js_app_started")) == 1
     assert len(_props(client, "js_app_stopped")) == 1
 
@@ -574,24 +580,27 @@ def test_usage_tick_reports_the_seconds_in_use(client: tm.Telemetry) -> None:
 
 
 def test_hello_queued_before_a_disconnect_leaves_no_session(
-    client: tm.Telemetry, monkeypatch: pytest.MonkeyPatch, sim_backend: Any
+    client: tm.Telemetry,
+    monkeypatch: pytest.MonkeyPatch,
+    sim_backend: Any,
+    sim_commands: Any,
 ) -> None:
     """The media server's disconnect (GLib thread) runs after a queued hello."""
     monkeypatch.setattr(tm, "telemetry", client)
     _start(client)
     loop = asyncio.new_event_loop()
     try:
-        sim_backend._log_loop = loop
+        sim_commands._log_loop = loop
         hello = ClientHelloCmd(client="web/1.2.0", app="pollen-robotics/emotions")
         # As the media server does: messages go through the loop's queue...
         loop.call_soon_threadsafe(
-            sim_backend._handle_webrtc_message, "p1", hello.model_dump_json()
+            sim_commands._handle_webrtc_message, "p1", hello.model_dump_json()
         )
         # ...while the disconnect arrives first, from another thread.
-        sim_backend._on_peer_disconnect("p1")
+        sim_commands._on_peer_disconnect("p1")
         loop.run_until_complete(asyncio.sleep(0))
     finally:
-        sim_backend._log_loop = None
+        sim_commands._log_loop = None
         loop.close()
     assert not client._sessions
     assert len(_props(client, "js_app_stopped")) == 1
