@@ -67,7 +67,7 @@ The daemon builds the module's sandbox from it before running any of its code:
 |---|---|---|
 | `entry` | `robot.js` | The bundled module, relative to the manifest |
 | `lifetime` | `session` | `session`: stops 15 s after the last client using it disconnects (a phone that comes back in time keeps it). `resident`: runs until stopped or until another app takes the robot |
-| `net` | none | Internet hosts it may reach (`host` or `host:port`, no IP literals or `.local` names) |
+| `net` | none | Internet hosts it may reach, on port 443 (HTTPS, WSS) only: `host` (or `host:443`), no IP literals or `.local` names |
 | `datasets` | none | Recorded-move datasets (`owner/name`) it may play or preload, besides the robot's default libraries |
 | `media` | none | `camera` and/or `microphone` (the speaker needs no grant) |
 | `heap_mb` | 192 | V8 heap cap, 32 to 512 MB |

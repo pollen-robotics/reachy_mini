@@ -141,6 +141,7 @@ def test_manifest_reads_every_field() -> None:
         {"manifest_version": 1, "robot": {"net": "api.example.com"}},
         {"manifest_version": 1, "robot": {"net": ["192.168.1.2"]}},
         {"manifest_version": 1, "robot": {"net": ["printer.local"]}},
+        {"manifest_version": 1, "robot": {"net": ["api.example.com:8000"]}},
         {"manifest_version": 1, "robot": {"heap_mb": 4096}},
         {"manifest_version": 1, "robot": {"heap_mb": True}},
         {"manifest_version": 1, "robot": {"datasets": ["no-owner"]}},
@@ -171,10 +172,15 @@ def test_sandbox_command_grants_only_what_it_must(tmp_path: Path) -> None:
         link_url="ws://127.0.0.1:1/?token=t",
         link_port=1,
         rpc_port=2,
-        allow_hosts=["api.example.com"],
+        allow_hosts=["api.example.com", "hub.example.org:443"],
     )
     flags = [a for a in argv if a.startswith("--")]
-    assert "--allow-net=127.0.0.1:1,127.0.0.1:2,api.example.com" in flags
+    # Port 443 only: a public name that resolves to 127.0.0.1 must not reach
+    # the daemon's REST API or another app's port.
+    assert (
+        "--allow-net=127.0.0.1:1,127.0.0.1:2,api.example.com:443,hub.example.org:443"
+        in flags
+    )
     assert f"--allow-read={bundle}" in flags
     assert {"--no-prompt", "--no-remote", "--no-npm", "--no-config"} <= set(flags)
     assert any(f.startswith("--deny-net=") and "192.168.0.0/16" in f for f in flags)

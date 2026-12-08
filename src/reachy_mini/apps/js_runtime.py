@@ -9,9 +9,9 @@ The robot never resolves dependencies: the bundle is self-contained, stored by
 content hash, and run with ``--no-remote --no-npm``. Sandbox:
 
 * network: the loopback app link (robot control) and the module's own RPC port,
-  plus the internet hosts its manifest lists; private address ranges are
-  denied, so app code cannot reach the owner's LAN, even through a public name
-  that resolves to a private address;
+  plus the internet hosts its manifest lists, on port 443 only; private address
+  ranges are denied, so app code cannot reach the owner's LAN, even through a
+  public name that resolves to a private address;
 * filesystem: read access to the bundle only, no write;
 * storage: ``localStorage`` (Deno caps it at 10 MB) in a directory of the
   app's own (``DENO_DIR``), under an origin of its own (``--location``), so
@@ -104,14 +104,22 @@ def validate_sha256(sha256: str) -> str:
 
 
 def validate_hosts(hosts: Iterable[str]) -> list[str]:
-    """Check the hosts an app asks to reach (``name`` or ``name:port``)."""
+    """Check the hosts an app asks to reach (``name`` or ``name:443``).
+
+    The sandbox grants them on port 443 only. Loopback can't be denied by
+    address (the app link is on it), so a public name that resolves to
+    127.0.0.1 reaches the robot itself: on 443, where it serves nothing,
+    rather than on the daemon's REST API or another app's port.
+    """
     out = []
     for host in hosts:
         if not isinstance(host, str) or not _HOST_RE.match(host):
             raise ValueError(f"invalid host {host!r}")
-        name = host.split(":", 1)[0].lower()
+        name, _, port = host.lower().partition(":")
         if name in ("localhost",) or name.endswith(".local") or _is_ip(name):
             raise ValueError(f"host {host!r} is not allowed (local or IP literal)")
+        if port not in ("", "443"):
+            raise ValueError(f"host {host!r} is not allowed (port 443 only)")
         out.append(host)
     return out
 
@@ -151,7 +159,8 @@ def build_command(
     :func:`storage_origin`).
     """
     heap_mb = heap_mb or DEFAULT_HEAP_MB
-    net = [f"127.0.0.1:{link_port}", f"127.0.0.1:{rpc_port}", *allow_hosts]
+    hosts = [f"{h.partition(':')[0]}:443" for h in allow_hosts]
+    net = [f"127.0.0.1:{link_port}", f"127.0.0.1:{rpc_port}", *hosts]
     config = {"appName": app_name, "linkUrl": link_url, "rpcPort": rpc_port}
     return [
         *limits_prefix(heap_mb),
