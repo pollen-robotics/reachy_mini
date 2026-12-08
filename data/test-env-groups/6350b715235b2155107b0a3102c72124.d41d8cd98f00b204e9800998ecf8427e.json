@@ -1,1 +1,1 @@
-{"id":"6350b715235b2155107b0a3102c72124.d41d8cd98f00b204e9800998ecf8427e","fullName":"tests.unit_tests.test_orphaned_app_cleanup#test_app_of_live_daemon_is_kept","name":"test_app_of_live_daemon_is_kept","status":"passed","testResultsByEnv":{"default":"7822115772ec0058f5d8f021648a0889"}}
+{"id":"6350b715235b2155107b0a3102c72124.d41d8cd98f00b204e9800998ecf8427e","fullName":"tests.unit_tests.test_orphaned_app_cleanup#test_app_of_live_daemon_is_kept","name":"test_app_of_live_daemon_is_kept","status":"passed","testResultsByEnv":{"default":"0f46732f658fc9ef362182dae5c28516"}}
