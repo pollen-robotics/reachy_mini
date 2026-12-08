@@ -36,6 +36,8 @@ _LAST_BOOTED_VERSION_KEY = "last_booted_version"
 _WEBRTC_LATENCY_MAX_MS = 10_000
 # Serialises _update(), called from the event loop and from worker threads.
 _update_lock = threading.Lock()
+# Stored as null: a value turned off, unlike a key never set.
+_OFF = object()
 # equalizer-10bands accepts per-band gains in [-24, +12] dB.
 _EQ_GAIN_MIN, _EQ_GAIN_MAX = -24.0, 12.0
 
@@ -164,7 +166,7 @@ def get_webrtc_latency_ms() -> int | None:
 
 
 def _update(key: str, value: object | None) -> None:
-    """Read-modify-write a single config key; `None` clears it.
+    """Read-modify-write a single config key; `None` clears it, `_OFF` stores null.
 
     Other keys are preserved. May raise OSError on a write error; callers
     that must never raise (e.g. the daemon command loop) wrap it themselves.
@@ -174,7 +176,7 @@ def _update(key: str, value: object | None) -> None:
         if value is None:
             config.pop(key, None)
         else:
-            config[key] = value
+            config[key] = None if value is _OFF else value
 
         path = _config_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -214,10 +216,28 @@ def set_telemetry_enabled(enabled: bool) -> None:
 
 
 def set_startup_app(name: str | None) -> None:
-    """Persist the startup app name; a falsy name clears it and its triggers."""
-    _update(_KEY, name if name else None)
-    if not name:
-        _update(_TRIGGERS_KEY, None)
+    """Persist the startup app name; a falsy name turns it off.
+
+    Off is stored (as ``null``), so :func:`default_startup_app` keeps it off.
+    Turning it off also clears its triggers.
+    """
+    if name:
+        _update(_KEY, name)
+        return
+    _update(_KEY, _OFF)
+    _update(_TRIGGERS_KEY, None)
+
+
+def default_startup_app(name: str) -> bool:
+    """Make ``name`` the startup app unless one was ever chosen, off included.
+
+    Its triggers keep their default (``antenna``). Returns whether it did.
+    May raise OSError.
+    """
+    if _KEY in _read():
+        return False
+    _update(_KEY, name)
+    return True
 
 
 def get_startup_app_triggers() -> list[StartupTrigger]:

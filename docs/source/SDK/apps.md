@@ -231,6 +231,8 @@ curl -X PUT http://<HOST>/api/apps/startup-app -H "Content-Type: application/jso
 | `antenna` | When an antenna of an idle robot is touched. It wakes the robot first. The default. |
 | `wake_word` | Kept for the wake word; does nothing yet. |
 
+Until someone chooses, a Wireless robot starts the conversation app (`reachy_mini_conversation_app`) on an antenna touch, once that app is installed (the mobile app installs it for the first conversation). Setting `null` turns it off, and the robot remembers that.
+
 Leaving `triggers` out keeps the current ones. The app only starts when the
 managed app slot is free, so it does not replace a running local app or an
 active remote session.

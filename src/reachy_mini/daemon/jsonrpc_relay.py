@@ -50,7 +50,9 @@ from reachy_mini.apps.sources.hf_space import get_installable_app_info
 from reachy_mini.daemon import nfc_switch, startup_app_config
 from reachy_mini.daemon.app import bg_job_register
 from reachy_mini.daemon.app.startup_app import (
+    CONVERSATION_APP_NAME,
     apply_startup_app,
+    default_to_conversation_app,
     ensure_startup_app_installed,
 )
 from reachy_mini.daemon.utils import get_ip_address
@@ -355,6 +357,14 @@ class JsonRpcRelay:
                     "or the install failed — see the daemon logs)",
                     reason="install_failed",
                 )
+            if (
+                name == CONVERSATION_APP_NAME
+                and self._daemon is not None
+                and self._daemon.wireless_version
+            ):
+                # The first conversation installs it: the antennas start the
+                # next one, without waiting for a reboot.
+                await default_to_conversation_app(self._apps, self._daemon)
             result = {"installed": True}
         elif verb == "status":
             result = self._current_status_dict()

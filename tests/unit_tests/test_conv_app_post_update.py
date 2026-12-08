@@ -12,6 +12,7 @@ from reachy_mini.daemon import startup_app_config
 from reachy_mini.daemon.app import startup_app
 from reachy_mini.daemon.app.startup_app import (
     CONVERSATION_APP_NAME,
+    default_to_conversation_app,
     update_conversation_app_after_daemon_update,
 )
 
@@ -139,3 +140,35 @@ async def test_leaves_a_local_install_alone(hub: dict[str, Any]) -> None:
     await update_conversation_app_after_daemon_update(mgr, "1.16.0")  # type: ignore[arg-type]
     assert mgr.updated == []
     assert startup_app_config.get_last_booted_version() == "1.16.0"
+
+
+@pytest.mark.asyncio
+async def test_the_default_startup_app_waits_for_the_conversation_app(
+    hub: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No default before the phone installs it, then armed once, never over a choice."""
+    armed: list[str | None] = []
+
+    async def rearm(apps: Any, daemon: Any, name: str | None, previous: Any) -> Any:
+        armed.append(name)
+        return "watcher"
+
+    monkeypatch.setattr(startup_app, "rearm_startup_app_watcher", rearm)
+    daemon = SimpleNamespace(
+        startup_app_lock=asyncio.Lock(), startup_app_watcher_task=None
+    )
+
+    await default_to_conversation_app(Manager([]), daemon)  # type: ignore[arg-type]
+    assert "startup_app" not in startup_app_config._read()
+    assert armed == []
+
+    await default_to_conversation_app(Manager([CONVERSATION_APP_NAME]), daemon)  # type: ignore[arg-type]
+    assert startup_app_config.get_startup_app() == CONVERSATION_APP_NAME
+    assert startup_app_config.get_startup_app_triggers() == ["antenna"]
+    assert armed == [CONVERSATION_APP_NAME]
+    assert daemon.startup_app_watcher_task == "watcher"
+
+    startup_app_config.set_startup_app(None)
+    await default_to_conversation_app(Manager([CONVERSATION_APP_NAME]), daemon)  # type: ignore[arg-type]
+    assert startup_app_config.get_startup_app() is None
+    assert armed == [CONVERSATION_APP_NAME]

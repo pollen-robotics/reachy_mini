@@ -159,4 +159,4 @@ Your apps can react to accessories too: the robot's [REST API](../API/rest-api) 
 
 ## Without the phone
 
-The hats keep working when no phone is connected: the conversation app on the robot reads them itself. Start a conversation by touching Reachy's antennas (enable **Talk when the antennas are touched** in the settings), and put a hat on to switch personality.
+The hats keep working when no phone is connected: the conversation app on the robot reads them itself. Start a conversation by touching Reachy's antennas (the default of **Start by itself** in the settings), and put a hat on to switch personality.

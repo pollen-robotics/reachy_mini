@@ -323,6 +323,30 @@ async def test_apps_install(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_installing_the_conversation_app_makes_it_the_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On a Wireless robot, the first conversation's install arms the antennas."""
+    defaulted: list[Any] = []
+
+    async def fake_ensure(apps: Any, name: str) -> bool:
+        return True
+
+    async def fake_default(apps: Any, daemon: Any) -> None:
+        defaulted.append(daemon)
+
+    monkeypatch.setattr(jsonrpc_relay, "ensure_startup_app_installed", fake_ensure)
+    monkeypatch.setattr(jsonrpc_relay, "default_to_conversation_app", fake_default)
+    conv = jsonrpc_relay.CONVERSATION_APP_NAME
+    for wireless in (False, True):
+        daemon = SimpleNamespace(wireless_version=wireless)
+        relay = JsonRpcRelay(FakeAppManager(), broadcast=lambda _: None, daemon=daemon)  # type: ignore[arg-type]
+        for name in ("other_app", conv):
+            await _call(relay, "apps.install", {"name": name})
+    assert defaulted == [daemon]
+
+
+@pytest.mark.asyncio
 async def test_original_id_recorded_before_send(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

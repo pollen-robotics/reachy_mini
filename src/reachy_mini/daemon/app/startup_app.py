@@ -102,6 +102,33 @@ async def update_conversation_app_after_daemon_update(
             await ensure_startup_app_installed(app_manager, CONVERSATION_APP_NAME)
 
 
+async def default_to_conversation_app(
+    app_manager: AppManager, daemon: "Daemon"
+) -> None:
+    """Make the conversation app the startup app, until its owner chooses.
+
+    Only once it is installed: the phone installs it for the first
+    conversation, and the boot would otherwise install it before serving the
+    API. Called at boot, and after the phone installs it, where its watcher is
+    armed at once. Its trigger is the default one, an antenna touch.
+    Best-effort, logged.
+    """
+    try:
+        installed = await app_manager.list_available_apps(SourceKind.INSTALLED)
+        if not any(a.name == CONVERSATION_APP_NAME for a in installed):
+            return
+        async with daemon.startup_app_lock:
+            if startup_app_config.default_startup_app(CONVERSATION_APP_NAME):
+                daemon.startup_app_watcher_task = await rearm_startup_app_watcher(
+                    app_manager,
+                    daemon,
+                    CONVERSATION_APP_NAME,
+                    daemon.startup_app_watcher_task,
+                )
+    except Exception as e:
+        logger.warning(f"Could not default the startup app: {e!r}")
+
+
 async def start_startup_app(app_manager: AppManager, name: str) -> None:
     """Start ``name`` at boot. Best-effort: failures are logged, not raised.
 

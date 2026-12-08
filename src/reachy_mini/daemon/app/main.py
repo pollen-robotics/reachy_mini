@@ -50,6 +50,7 @@ from reachy_mini.daemon.app.routers import (
 )
 from reachy_mini.daemon.app.startup_app import (
     arm_startup_app_at_boot,
+    default_to_conversation_app,
     ensure_startup_app_installed,
     update_conversation_app_after_daemon_update,
 )
@@ -223,6 +224,11 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
                 # Before the startup app: it may be the app being updated.
                 await update_conversation_app_after_daemon_update(
                     app.state.app_manager, __version__
+                )
+                # Until its owner chooses, a robot talks when its antennas are
+                # touched.
+                await default_to_conversation_app(
+                    app.state.app_manager, app.state.daemon
                 )
 
             startup_app = startup_app_config.get_startup_app()
