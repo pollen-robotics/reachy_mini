@@ -142,8 +142,9 @@ every file of the page with its size and SHA-256. Without a
 installed and served with no code on the robot. The install downloads exactly
 these files and checks each one against its hash. Hugging Face injects a
 script into every HTML file a Space serves, so the plugin also writes an
-untouched `<file>.html.raw` copy, which the install downloads instead: push
-those too.
+untouched `<file>.html.raw` copy, which the install downloads instead. A
+Space that Hugging Face builds gets them from its build; if you push a built
+`dist/` instead, push them too.
 
 Each app's page has a port of its own, from 8100: `http://reachy-mini.local:8100/`.
 An update keeps it (a bookmark keeps working); a removed app's port is never

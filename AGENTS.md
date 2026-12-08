@@ -31,14 +31,15 @@ Unless the user explicitly requests otherwise:
 
 ### Two App Flavours — Default to JS, Python for developers
 
-Reachy Mini supports two app types. **Default to a JS (Live/Web) app** unless the user explicitly wants on-robot Python, or has a need that only Python can cover (heavy on-robot compute, rich hardware access, deterministic real-time control loops, or bundled offline LAN tooling).
+Reachy Mini supports two app types. **Default to a JS (Live/Web) app** unless the user explicitly wants on-robot Python, or has a need that only Python can cover (Python-only libraries, heavy on-robot ML, files or other programs on the robot). A JS app that must run on the robot by itself gets a robot module (third row).
 
 | Flavour | Default for | Where it runs | Constraints |
 |---|---|---|---|
-| **JS app (recommended)** | End-users, shareable-by-URL experiences, anyone who wants "open a link, use the robot". Remote launch, zero-install, streaming A/V UIs. | Static HF Space; reaches the robot over WebRTC via the central signaling server. | Runs only while a browser tab is open; needs internet and an HF account for every session; one controlling session per robot. Works on Wireless and Lite. |
-| **Python app** | Developer tools, on-robot control loops, heavy motion sequencing, offline/LAN. | Robot owner's machine (laptop / CM4), optionally with a bundled web UI. | Pick it when the app must run unattended or always-on, work without internet or keep data inside the home network, or be reachable by other local services (e.g. Home Assistant). |
+| **JS app (recommended)** | End-users, shareable-by-URL experiences, anyone who wants "open a link, use the robot". Remote launch, zero-install, streaming A/V UIs. | Static HF Space; reaches the robot over WebRTC via the central signaling server. | A page only runs while a browser tab is open, needs internet and an HF account for every session; one controlling session per robot. Works on Wireless and Lite. |
+| **Standalone JS app** (a JS app with a robot module) | Apps that must run unattended or always-on: schedules, idle behaviours, reactions to sensors, the robot's startup app. | Same Space; its robot module runs on the robot itself (sandboxed Deno), its page is a remote, also served by the robot on the home network. | Needs a daemon with robot modules. The module is sandboxed: no files, no local network, no Python libraries. See [Standalone JS apps](#standalone-js-apps-code-that-runs-on-the-robot). |
+| **Python app** | Developer tools, heavy on-robot ML, Python-only libraries. | Robot owner's machine (laptop / CM4), optionally with a bundled web UI. | Pick it when the robot-side code needs what a module's sandbox refuses: Python libraries, files or programs on the robot, or being reachable by other local services (e.g. Home Assistant). |
 
-Both coexist — a Python app can bundle a browser UI, and a JS app can call the Python daemon's REST API.
+They coexist — a Python app can bundle a browser UI, and a JS app can call the Python daemon's REST API.
 
 **When unsure, start JS.** If the user later discovers they need on-robot compute they can graduate to a Python app; the reverse migration is rarely needed.
 
@@ -191,6 +192,72 @@ The two variants are interoperable at the daemon level - they hit the same REST 
 
 Full recipe (frontmatter, CDN imports, scaling guidance, when to graduate to Vite, legacy -> modern migration): [§11.5 of the App Creation Guide](ts/APP_CREATION_GUIDE.md#115-alternative-bare-html--cdn-no-bundler).
 
+### Standalone JS apps: code that runs on the robot
+
+A JS app can ship a **robot module**: one bundled JS file that the robot's daemon runs by itself, in a sandboxed Deno process next to the motors. The app's page then becomes a remote: it calls the module's methods and shows its state. With a module, a JS app keeps going with the phone locked or closed, works without internet, has its page served by the robot itself on the home network (no account, no phone app), and can be the robot's startup app.
+
+**Read first:** [`examples/js_robot_module/README.md`](examples/js_robot_module/README.md) (the contract, the manifest, camera/mic/speaker, install, sandbox) and [`examples/js_robot_module/alive.ts`](examples/js_robot_module/alive.ts).
+
+**Pick it** when the app must run unattended (a schedule, an idle behaviour, reacting to the antennas or the microphone) or start by itself. Keep a page-only app when everything happens while someone looks at the page.
+
+**Layout:** a Vite JS app (scaffold it as in [`skills/create-js-app.md`](skills/create-js-app.md)) plus:
+
+```
+robot/robot.ts            # export default defineRobotApp({ state, methods, start, stop })
+public/reachy_mini.json   # {"manifest_version": 1, "robot": {"entry": "robot.js", "lifetime": "resident", ...}}
+vite.config.ts            # plugins: [reachyMiniSite()] from '@pollen-robotics/reachy-mini-sdk/vite'
+```
+
+The `build` script bundles the module into `public/` before the page build, which then ships it: `esbuild robot/robot.ts --bundle --format=esm --outfile=public/robot.js && vite build` (add `esbuild` to the dev dependencies). After a build, `dist/reachy_mini.json` has a `robot` and a `site` section, and `dist/robot.js` exists. Push source only, as for any JS app: Hugging Face runs the build. Hugging Face builds static Spaces only for accounts with credits (otherwise the Space stops in `CONFIG_ERROR`, "Static space builds require credits"): without credits, run the build yourself and push `dist/` with the source, keeping `app_file: dist/index.html` and dropping `app_build_command`. The Space then serves `dist/` at its root, which is what the robot installs from. The robot module imports `defineRobotApp` from `@pollen-robotics/reachy-mini-sdk/robot` (types only: it adds nothing to the bundle).
+
+Robot modules need `@pollen-robotics/reachy-mini-sdk` with the `/robot` and `/vite` entry points: the release published with the daemon that runs robot modules, or later.
+
+Tag the Space `reachy_mini_js_app` only: a Space tagged both `reachy_mini_python_app` and `reachy_mini_js_app` installs as a Python app.
+
+**In the module:**
+
+- The module owns the behaviour and the state; the page only calls methods (`app.call`) and renders the state (`app.onState`). Whatever must go on with the page closed lives in the module.
+- `"lifetime": "resident"` keeps it running when the last page closes; `"session"` stops it 15 s later.
+- `ctx.reachy` is the SDK object a page gets (`setTarget`, `gotoTarget`, `setMotorMode`, `robotState`, ...; the fields of `robotState` are in `ts/lib/types.ts`, `RobotState`). Robot camera/mic/speaker: `ctx.media`. `wakeUp()` and `gotoSleep()` also play the daemon's wake-up and go-to-sleep sounds; for silent moves, use `gotoTarget` and `setMotorMode`.
+- Most commands are sent without waiting for the daemon (`gotoTarget`, `playRecordedMove`, ... return `true` once sent). To know the daemon accepted a command or finished it, send it with `await ctx.reachy.request({ type: '<command>', ... })`, which resolves with the daemon's reply (`null` after 4 s; pass `{ timeoutMs }` for longer ones): `goto_target` replies once the move is done, `play_recorded_move` once the move is loaded and started, with `status: "error"` and the reason when it is refused. The command names and fields are in `src/reachy_mini/io/protocol.py`.
+- Wait with `await ctx.sleep(ms)` and loop with `ctx.every(periodMs, fn)`: both stop with the app. The module has one thread: keep handlers short, never busy-wait.
+- `stop()` runs when the app is stopped, after `ctx.signal` is aborted, so `ctx.sleep` already rejects there (use a plain `setTimeout` for a last move), and it has 5 s before the process exits. Then the daemon stops any move still running and puts the robot back to its zero pose, unless the robot is in the sleep pose, which it leaves with the motors off.
+- A module can't end itself, and it stops when the daemon stops: it starts again only from a page's Start or as the startup app.
+- State a page reads is the last state pushed: fields that change with time (a countdown, a position) are stale between pushes. Push them now and then while they matter (`ctx.every`), or send times the page counts from.
+- Settings: `localStorage`, the app's own, kept across restarts and updates.
+- Internet: `fetch` reaches only the hosts the manifest lists in `net` (`huggingface.co` to read a dataset's files, say). No local network, no daemon REST API, no file system.
+- Recorded moves with their sound (dances, emotions: any dataset in the SDK's recorded-move format, `<id>.json` + `<id>.wav`): list the dataset in the manifest's `datasets`, warm it up with `await ctx.reachy.preloadDatasetAndWait(dataset)`, then `ctx.reachy.playRecordedMove(id, { dataset, initialGotoDuration })` plays motion and sound together on the daemon's clock (there is no offset to tune between them). `ctx.reachy.robotState.is_move_running` turns false when the move ends, and `ctx.reachy.stopMove()` stops it, sound included. `datasets` is an exact list: a dataset the user picks at run time is refused unless the manifest lists it. To list a dataset's moves, `fetch` the Hub API (`https://huggingface.co/api/datasets/<owner>/<name>/tree/main`, with `huggingface.co` in `net`); a module has no Hugging Face token, so it can't list a private dataset.
+- Time zone: `Date` and `Intl` use the robot's, which may not be the user's. For times of day (a daily window, say), keep the zone the page sends.
+- `ctx.log(...)` goes to the daemon's journal and to pages listening with `app.onLog`.
+- Leave the robot's volume alone unless the user asked the app to set it.
+
+**The page:**
+
+```ts
+import { startRobotApp } from '@pollen-robotics/reachy-mini-sdk';
+import { connectToHost } from '@pollen-robotics/reachy-mini-sdk/host/embed';
+import type robot from '../robot/robot';
+
+const { reachy } = await connectToHost({ wakeAndSleep: false });
+const app = await startRobotApp<typeof robot>(reachy, { name: '<the Space repo name>' });
+app.onState((s) => render(s));
+await app.call('playNow', {});
+```
+
+`startRobotApp` starts the installed module or attaches to the running one. It stops any other app that is running first, and throws when the app isn't installed: check `apps.status` and `apps.list_installed` (JSON-RPC, `reachy.rpcCall`) before calling it, and ask before replacing another app. The app's name on the robot is its Space repo name: a page opened from the Space reads it from the Space id, one served by the robot from `readLanConfig().app`.
+
+The same page works opened from the Space or the phone app (WebRTC, through the host shell) and opened from the robot (`custom_app_lan_url` in `apps.list_installed`, `http://reachy-mini.local:8100/` and up). On the robot-served page there are no video or audio streams (media belongs to the module), and the daemon only answers `app.*` and `apps.{status,list_installed,start,stop,restart}`: no install or update from there.
+
+Call `connectToHost({ wakeAndSleep: false })` in a module's page. By default the host shell wakes the robot (with the wake-up sound) when the page opens and puts it to sleep with the motors off when the user leaves, which would cut into what the module is doing. For the same reason, don't register `safelyReturnToPose` on leave (unlike `skills/create-js-app.md`): `onLeave` only detaches. The phone's power-off, and leaving the robot in the phone app, still stop the app, as they stop any app.
+
+**Run it by itself:** a page's Start, or make it the startup app (`PUT /api/apps/startup-app {"startup_app": "<name>", "triggers": ["boot"]}`; `"antenna"`, the default, starts it on an antenna touch instead): the robot then starts it with no client, and keeps it running whatever its `lifetime`.
+
+**Test it:**
+
+1. Without a robot: `defineRobotApp` returns a plain object, so unit-test `methods`, `start` and `stop` with a fake `ctx`: a stub `reachy` that records commands, a `setState` that records, and a simulated clock that the test moves forward (`ctx.sleep` and the module's own timers wait on it; `ctx.sleep` rejects once the app is stopped, as on the robot). Give the module its clock, `fetch` and `localStorage` as parameters so tests can replace them.
+2. `npm run build`, and check `dist/reachy_mini.json` and `dist/robot.js` as above.
+3. On a robot: the daemon installs a JS app from its Space only (public, `sdk: static`, tagged `reachy_mini_js_app`), so the Space must be pushed first: ask the owner before creating or pushing one. Install with `POST http://<robot>:8000/api/apps/install` and the body `{"name": "<repo>", "source_kind": "hf_space", "extra": {"id": "<owner>/<repo>", "sdk": "static", "tags": ["reachy_mini_js_app"]}}`, poll `GET /api/apps/job-status/<job_id>`, then open the page.
+
 ---
 
 ## REST API
@@ -257,6 +324,7 @@ For coordinate systems and architecture details, see `docs/source/SDK/core-conce
 |-------|------|
 | **Build a JS app (single source of truth)** | **[`ts/APP_CREATION_GUIDE.md`](ts/APP_CREATION_GUIDE.md)** |
 | JavaScript SDK runtime API (motion, events, daemon-side playback) | [`docs/source/SDK/javascript-sdk.md`](docs/source/SDK/javascript-sdk.md) |
+| Robot modules (JS code that runs on the robot) | [`examples/js_robot_module/README.md`](examples/js_robot_module/README.md) |
 | Quickstart | `docs/source/SDK/quickstart.md` |
 | Python SDK | `docs/source/SDK/python-sdk.md` |
 | Core concepts | `docs/source/SDK/core-concept.md` |
@@ -283,7 +351,7 @@ Read these files in `skills/` when you need detailed knowledge:
 | Skill | When to use |
 |-------|-------------|
 | **setup-environment.md** | First session, no `agents.local.md` exists |
-| **create-js-app.md** | Creating a browser/JS app (HF Space, host shell + SDK) - the agent-first golden path for vibe-coding shareable apps |
+| **create-js-app.md** | Creating a browser/JS app (HF Space, host shell + SDK) - the agent-first golden path for vibe-coding shareable apps. For code that runs on the robot, add a robot module: [Standalone JS apps](#standalone-js-apps-code-that-runs-on-the-robot) |
 | **create-app.md** | Creating a new on-robot Python app with `reachy-mini-app-assistant` |
 | **control-loops.md** | Building real-time reactive apps (tracking, games) |
 | **motion-philosophy.md** | Choosing between `goto_target` and `set_target` |
