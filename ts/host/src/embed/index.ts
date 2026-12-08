@@ -276,6 +276,12 @@ export interface ConnectToHostOptions {
   /** Origin of the host's window. Defaults to
    *  `window.location.origin` (same-origin iframe). */
   expectedOrigin?: string;
+  /** Wake the robot before the app shows, and put it to sleep with its
+   *  motors off when the user leaves through the host. Default `true`.
+   *  Pass `false` from the page of an app with a robot module: the module
+   *  moves the robot, so waking it on open and sleeping it on leave would
+   *  cut into what the module does. */
+  wakeAndSleep?: boolean;
 }
 
 /**
@@ -461,7 +467,8 @@ async function bootOnce(
   appSdkVersion = typeof sdk.sdkVersion === 'string' ? sdk.sdkVersion : null;
 
   // 5. Build the bridge (subscriber registry) + post ready.
-  const bridge = createBridge(expectedOrigin, sdk);
+  const wakeAndSleep = options.wakeAndSleep ?? true;
+  const bridge = createBridge(expectedOrigin, sdk, wakeAndSleep);
   postToHost({
     source: PROTOCOL_SOURCE,
     type: 'embed:ready',
@@ -526,10 +533,12 @@ async function bootOnce(
 
   // Await the wake-up trajectory to completion (not fire-and-forget) so the
   // app is only revealed once the robot has finished its wake animation.
-  pushAppState('connecting', 'wake');
-  postDebug('boot:wake:start');
-  await awaitFullyAwake(sdk);
-  postDebug('boot:wake:ok', { awake: sdk.isAwake() });
+  if (wakeAndSleep) {
+    pushAppState('connecting', 'wake');
+    postDebug('boot:wake:start');
+    await awaitFullyAwake(sdk);
+    postDebug('boot:wake:ok', { awake: sdk.isAwake() });
+  }
 
   // 8. We're live. Wire pagehide cleanup so the SDK releases the
   //    robot if the browser kills the tab.
@@ -584,7 +593,8 @@ async function bootLan(
     ...options.sdkOptions,
   });
   appSdkVersion = typeof sdk.sdkVersion === 'string' ? sdk.sdkVersion : null;
-  const bridge = createBridge(window.location.origin, sdk);
+  const wakeAndSleep = options.wakeAndSleep ?? true;
+  const bridge = createBridge(window.location.origin, sdk, wakeAndSleep);
   const live: LiveState = {
     theme: window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark',
     config: readUrlConfig(),
@@ -597,7 +607,7 @@ async function bootLan(
   postDebug('boot:lan:start', { client: lan.client });
   await sdk.connectLan(lan.client);
   daemonVersion = await readDaemonVersion(sdk);
-  await awaitFullyAwake(sdk);
+  if (wakeAndSleep) await awaitFullyAwake(sdk);
   bridge.attachPageHide(sdk);
   postDebug('boot:lan:ok', { daemonVersion });
   return bridge.buildHandle<unknown>(sdk, live);
@@ -630,7 +640,7 @@ async function bootOnceCredsOnly(
   // 4. (Skipped — no `new ReachyMini`.)
 
   // 5. Bridge + post ready.
-  const bridge = createBridge(expectedOrigin, null);
+  const bridge = createBridge(expectedOrigin, null, false);
   postToHost({
     source: PROTOCOL_SOURCE,
     type: 'embed:ready',
@@ -725,7 +735,11 @@ async function resolveLivePeerId(
 
 // `sdk` is null for credentials-only embeds (no ReachyMini instance):
 // they can't drive a daemon update, so `host:start-update` is ignored.
-function createBridge(expectedOrigin: string, sdk: ReachyMiniInstance | null) {
+function createBridge(
+  expectedOrigin: string,
+  sdk: ReachyMiniInstance | null,
+  sleepOnLeave: boolean,
+) {
   type LeaveCb = () => void | Promise<void>;
   type ThemeCb = (t: ThemeMode) => void;
   type ConfigCb = (c: unknown) => void;
@@ -828,7 +842,8 @@ function createBridge(expectedOrigin: string, sdk: ReachyMiniInstance | null) {
     // Credentials-only embeds have no SDK session to wind down: their
     // backend owns the robot connection, so we only fire the leave
     // handlers (which typically beacon the backend) and ack right away.
-    if (sdk) {
+    // Neither does an app whose robot module moves the robot.
+    if (sdk && sleepOnLeave) {
       const sleepStartedAt = Date.now();
       let sleepOutcome: 'ok' | 'hard-timeout' | 'error' = 'ok';
       try {

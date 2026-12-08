@@ -38,7 +38,7 @@ import {
   encodeCredsToHash,
   type CredsBundle,
 } from '../lib/protocol';
-import type { ConnectedHandle } from './index';
+import type { ConnectedHandle, ConnectToHostOptions } from './index';
 
 /** Central REST is the only network dependency of the boot pipeline
  *  (peer-id re-resolution). Mocked so tests control the robot list. */
@@ -240,6 +240,7 @@ async function startBoot(opts: {
   configureSdk?: (sdk: FakeReachyMini) => void;
   hostInit?: boolean;
   hostInitOverrides?: Record<string, unknown>;
+  options?: ConnectToHostOptions;
 } = {}): Promise<{
   embed: EmbedModule;
   bootP: Promise<ConnectedHandle<unknown>>;
@@ -247,7 +248,7 @@ async function startBoot(opts: {
 }> {
   window.location.hash = `#${encodeCredsToHash(CREDS)}`;
   const embed = (await import('./index')) as EmbedModule;
-  const bootP = embed.connectToHost();
+  const bootP = embed.connectToHost(opts.options);
   // Steps 1-5 (creds, SDK construction, embed:ready) complete on the
   // microtask queue; the boot is now parked in `awaitHostInit`.
   await flush();
@@ -264,11 +265,11 @@ async function startBoot(opts: {
 }
 
 /** Full happy-path boot, for the leave tests. */
-async function bootToLive(): Promise<{
+async function bootToLive(options?: ConnectToHostOptions): Promise<{
   handle: ConnectedHandle<unknown>;
   sdk: FakeReachyMini;
 }> {
-  const { bootP, sdk } = await startBoot();
+  const { bootP, sdk } = await startBoot({ options });
   const handle = await bootP;
   return { handle, sdk };
 }
@@ -568,6 +569,24 @@ describe('graceful leave (host:leaving)', () => {
     expect(timeline).toContain('post:embed:left');
   });
 
+  it('leaves the robot alone for an app whose robot module moves it', async () => {
+    const { handle } = await bootToLive({ wakeAndSleep: false });
+    const onLeave = vi.fn();
+    handle.onLeave(onLeave);
+
+    deliverToEmbed(hostLeavingMsg());
+    await flush();
+
+    // The module may be mid-dance: no sleep, no motors off, and the
+    // host can unmount at once.
+    expect(onLeave).toHaveBeenCalledTimes(1);
+    expect(timeline).not.toContain('sdk:ensureAwake');
+    expect(timeline).not.toContain('sdk:gotoSleep');
+    expect(timeline).not.toContain('sdk:setMotorMode:disabled');
+    expect(timeline).toContain('post:embed:left');
+    expect(appStates()).not.toContain('post:app-state:connecting:wake');
+  });
+
   it('is idempotent: a duplicate host:leaving replays neither sleep nor cleanup', async () => {
     const { handle, sdk } = await bootToLive();
     const onLeave = vi.fn();
@@ -635,6 +654,24 @@ describe('a page the robot served (no host)', () => {
     expect(handle.reachy).toBe(FakeReachyMini.last);
     expect(handle.media.robotStream).toBeNull();
     expect(fetchRobotsFromCentralMock).not.toHaveBeenCalled();
+  });
+
+  it('does not wake the robot for an app whose robot module moves it', async () => {
+    Object.defineProperty(window, 'parent', { configurable: true, get: () => window });
+    window.location.hash = '';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        url === '/__reachy_mini__/lan.json'
+          ? new Response(JSON.stringify(LAN), { headers: { 'content-type': 'application/json' } })
+          : Promise.reject(new Error('network disabled in tests')),
+      ),
+    );
+    const embed = (await import('./index')) as EmbedModule;
+
+    await embed.connectToHost({ wakeAndSleep: false });
+
+    expect(timeline).toEqual(['sdk:new', `sdk:connectLan:${LAN.client}`, 'sdk:getVersion']);
   });
 
   it('still refuses a page with neither creds nor a robot behind it', async () => {
