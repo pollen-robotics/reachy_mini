@@ -26,6 +26,9 @@ STARTUP_APP_ANTENNA_IDLE_POLL_INTERVAL_S = 0.1
 STARTUP_APP_ANTENNA_BLOCKED_POLL_INTERVAL_S = 0.5
 # Per-poll target shift above this means a commanded move (not a physical touch).
 STARTUP_APP_ANTENNA_MOTION_EPS_RAD = 0.02
+# After the motors switch on or off, polls the antennas must hold still (within
+# the motion eps) before the watcher takes their new rest position.
+STARTUP_APP_ANTENNA_SETTLE_POLLS = 5
 CONVERSATION_APP_NAME = "reachy_mini_conversation_app"
 POST_UPDATE_CHECK_TIMEOUT_S = 3.0
 
@@ -282,6 +285,13 @@ async def watch_antennas_for_startup_app(
     detector = detector or AntennaTouchDetector()
     detector.reset()
     prev_target: tuple[float, float] | None = None
+    # When the motors switch off (the end of a go-to-sleep), the antennas can
+    # drop under their own weight with no command: that is no touch. Each
+    # switch holds the detector until they rest again, then re-references it.
+    prev_mode: Any = None
+    settling = False
+    still_polls = 0
+    prev_present: tuple[float, float] | None = None
 
     while True:
         try:
@@ -309,9 +319,26 @@ async def watch_antennas_for_startup_app(
                 continue
             prev_target = target
 
+            mode = backend.get_motor_control_mode()
+            if prev_mode is not None and mode != prev_mode:
+                settling, still_polls, prev_present = True, 0, None
+            prev_mode = mode
+
             present = _read_current_antenna_pair(backend)
             if present is None:
                 detector.reset()
+                await asyncio.sleep(idle_poll_interval_s)
+                continue
+
+            if settling:
+                moved = prev_present is None or _antennas_in_commanded_motion(
+                    prev_present, present
+                )
+                still_polls = 0 if moved else still_polls + 1
+                prev_present = present
+                if still_polls >= STARTUP_APP_ANTENNA_SETTLE_POLLS:
+                    settling = False
+                    detector.reset()
                 await asyncio.sleep(idle_poll_interval_s)
                 continue
 
