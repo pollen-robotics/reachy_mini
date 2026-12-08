@@ -248,7 +248,8 @@ async def test_the_limits_hold_in_the_running_process() -> None:
         await asyncio.sleep(0.3)
         limits = Path(f"/proc/{process.pid}/limits").read_text()
         data = next(line for line in limits.splitlines() if "Max data size" in line)
-        assert data.split()[3:5] == [str((2 * 64 + 512) * 2**20)] * 2
+        limit = (2 * 64 + js_runtime.DATA_LIMIT_BASE_MB) * 2**20
+        assert data.split()[3:5] == [str(limit)] * 2
         assert int(Path(f"/proc/{process.pid}/stat").read_text().split()[18]) >= 10
     finally:
         process.kill()

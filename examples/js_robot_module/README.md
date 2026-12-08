@@ -179,8 +179,9 @@ file system access, no environment variables, no subprocesses and no FFI; it
 gets the camera and the microphone only if its manifest asks for them. Its
 heap is capped (`heap_mb`) and, on Linux, so is everything else it allocates
 (ArrayBuffers, wasm memory, workers), at twice the heap plus 512 MB of address
-space, of which Deno itself takes about 300 MB and each worker about 280 MB:
-past it, allocations fail in the module. It runs below the daemon's CPU
+space on the robot, of which Deno itself takes about 300 MB and each worker
+about 280 MB (on x86-64: plus 768 MB, of which Deno takes about 560 MB and each
+worker about 525 MB): past it, allocations fail in the module. It runs below the daemon's CPU
 priority, and if the robot runs out of memory anyway the module is killed
 before the daemon. Daemon administration commands (update, restart, HF token,
 ...) are refused on the link, and it may only play the datasets its manifest

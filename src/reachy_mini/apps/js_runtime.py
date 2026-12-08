@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import re
 import shutil
 import socket
@@ -45,10 +46,11 @@ RUNTIME_SCRIPT = Path(__file__).parent / "js" / "runtime.js"
 MAX_BUNDLE_BYTES = 8 * 1024 * 1024
 # V8 old-space cap for app code, in MB.
 DEFAULT_HEAP_MB = 192
-# The data size a module may use beyond twice its heap cap, in MB: Deno itself
-# takes about 300 MB of it at start (reserved, not resident), and a worker
-# about 280 MB more.
-DATA_LIMIT_BASE_MB = 512
+# The data size a module may use beyond twice its heap cap, in MB. Deno itself
+# takes part of it at start (reserved, not resident): about 300 MB on arm64
+# (the robot) and 560 MB on x86-64, where V8 reserves a larger code range. A
+# worker takes about as much again. Both leave about 200 MB beyond the start.
+DATA_LIMIT_BASE_MB = 768 if platform.machine() == "x86_64" else 512
 # Below the daemon's priority (0).
 MODULE_NICE = 10
 
