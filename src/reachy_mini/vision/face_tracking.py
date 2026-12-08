@@ -54,7 +54,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from reachy_mini.media.camera_constants import CameraSpecs
-from reachy_mini.media.camera_utils import intrinsics_for_size
+from reachy_mini.media.camera_utils import intrinsics_for_resolution
 from reachy_mini.utils.daemon import CAMERA_PIPE_NAME, CAMERA_SOCKET_PATH
 from reachy_mini.vision.face_detector import Face, FaceDetector
 from reachy_mini.vision.look_at import look_at_image_pose
@@ -510,7 +510,6 @@ class _DetectionWorker:
                 )
                 return
 
-        crop_scale = self._camera_specs.default_resolution.value[3]
         camera_matrix: NDArray[np.float64] | None = None
         rate_gate = _RateGate(_DETECTION_FPS)
         playing = False
@@ -569,8 +568,8 @@ class _DetectionWorker:
                     buf.extract_dup(0, buf.get_size()), dtype=np.uint8
                 ).reshape((frame_height, frame_width, 3))
                 if camera_matrix is None:
-                    camera_matrix = intrinsics_for_size(
-                        self._camera_specs.K, crop_scale, (frame_width, frame_height)
+                    camera_matrix = intrinsics_for_resolution(
+                        self._camera_specs, (frame_width, frame_height)
                     )
                 faces = detector.detect(frame)
                 # Looked up after inference: by now the history covers the
