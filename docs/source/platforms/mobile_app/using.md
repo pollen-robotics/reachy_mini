@@ -2,7 +2,7 @@
 
 Tap a robot in **Your Reachies** to connect. The app wakes the robot up and opens three tabs: **Conversation**, **Apps** and **Telepresence**.
 
-At the top, next to the robot's name, you see how it is connected and the link latency. The gear icon opens the [settings](#settings), the power icon ends the session and puts the robot to sleep.
+At the top, next to the robot's name, you see how it is connected and the link latency. The gear icon opens the [settings](#settings), the power icon ends the session, stops the app running on the robot, if any, and puts the robot to sleep.
 
 If the robot software is too old, the app asks you to update it first (**Update now**).
 
@@ -48,7 +48,7 @@ Tap **Browse robot apps** (or the **On Reachy** tab of the store), then **Get** 
 
    ![Running robot app](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/mobile_app/robot-app-running.png)
 
-   If the app has its own web interface, the details also show **Open app interface**. It opens that page over the mobile app; tap **Done** (iPhone) or **×** (Android) to come back. It only works when your phone is on the same Wi-Fi network as Reachy.
+   If the app has its own web interface, the details also show **Open app interface**. It opens that page over the mobile app; tap **Done** (iPhone) or **×** (Android) to come back. It only works when your phone is on the same Wi-Fi network as Reachy. A JavaScript app's page opens whether the app runs or not, since Reachy serves it; a JavaScript app that is only a page has no **Start**, open its interface instead.
 
    ![Open a robot app's interface](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/mobile_app/robot-app-interface.png)
 
