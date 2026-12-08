@@ -56,7 +56,7 @@ Tap **Browse robot apps** (or the **On Reachy** tab of the store), then **Get** 
 
    ![Uninstall a robot app](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/mobile_app/robot-app-uninstall.png)
 
-**Start by itself**, in the details of an app that runs on Reachy, makes Reachy start that app on its own: when Reachy starts, when you touch its antennas, or both. Reachy starts one app by itself, so the dialog says which one it replaces. **Settings > Start by itself** changes it or turns it off.
+**Auto start**, in the details of an app that runs on Reachy, makes Reachy start that app on its own: when Reachy starts, when you touch its antennas, or both. Reachy starts one app by itself, so the dialog says which one it replaces. The details of that app show an **Auto start** badge. **Settings > Auto start** changes it or turns it off.
 
 Under any app, **...** lets you report it, hide its author's apps, or open it on Hugging Face.
 
@@ -95,7 +95,7 @@ The gear icon at the top of a session opens the settings.
 - **Privacy & memory**:
   - **Let Reachy see**: Reachy takes a camera snapshot when you ask it to look at something.
   - **Long-term memory**: Reachy remembers a few facts you share, across conversations. **Clear memory** deletes them.
-- **Start by itself**: the app Reachy starts on its own, with no phone, and when: when Reachy starts, when you touch its antennas while it sleeps, or both. Once you have had a first conversation, touching the antennas starts one. Tap it to change when, or to turn it off.
+- **Auto start**: the app Reachy starts on its own, with no phone, and when: when Reachy starts, when you touch its antennas while it sleeps, or both. Once you have had a first conversation, touching the antennas starts one. Tap it to change when, or to turn it off.
 
 These settings are locked while you talk: stop the conversation to change them.
 
