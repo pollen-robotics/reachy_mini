@@ -4,7 +4,8 @@ This page is the reference for **who owns waking and sleeping the robot** across
 the app / SDK / host / daemon boundary. Read it before touching any of:
 
 - the daemon's motor-mode, idle-reset or trajectory code
-  (`src/reachy_mini/daemon/backend/abstract.py`, `daemon.py`),
+  (`src/reachy_mini/daemon/backend/abstract.py`, `daemon/commands.py`,
+  `daemon.py`),
 - the JS SDK's session bring-up (`ts/lib/reachy-mini.ts`),
 - the host shell / embed runtime (`ts/host/src/`),
 - any client that hosts apps (web host shell, mobile app).
@@ -148,8 +149,8 @@ to `enabled` without motion. No sleep, no wake emote, no snap.
 | `LEAVE_SLEEP_TIMEOUT_MS` / hard cap | 6 000 / 6 500 ms | embed `ts/host/src/embed/index.ts` | Bound on `gotoSleep()` during a graceful leave. |
 | `LEAVE_DISABLE_CONFIRM_TIMEOUT_MS` | 1 000 ms | embed | Max wait for the daemon to echo `motor_mode: disabled`. |
 | `LEAVING_ACK_CAP_MS` | 9 500 ms | host shell | Max time on the leaving overlay waiting for `embed:left`. |
-| `IDLE_RESET_DEBOUNCE_S` | 1.5 s | daemon `abstract.py` | Grace before the backstop sleep on an unexpected drop. |
-| `IDLE_RESET_HANDOFF_GRACE_S` | 15 s | daemon `abstract.py` | Grace when the slot was released for a successor. |
+| `IDLE_RESET_DEBOUNCE_S` | 1.5 s | daemon `commands.py` | Grace before the backstop sleep on an unexpected drop. |
+| `IDLE_RESET_HANDOFF_GRACE_S` | 15 s | daemon `commands.py` | Grace when the slot was released for a successor. |
 | `SLEEP_POSE_MAGIC_ATOL` | 10.0 | daemon `abstract.py` | Radius around the sleep pose for `is_at_sleep_pose()` and goto_sleep's no-travel branch - shared so they can't drift apart. |
 
 ## Lifecycle at a glance
@@ -220,7 +221,7 @@ sequenceDiagram
 | Embed boot + graceful leave (`runGracefulLeave`) | `ts/host/src/embed/index.ts` |
 | Host leave handshake (`endSession`, `LEAVING_ACK_CAP_MS`) | `ts/host/src/components/ReachyHostShell.tsx` |
 | Protocol messages (`host:leaving`, `embed:left`, `embed:app-state`) | `ts/host/src/lib/protocol.ts` |
-| Idle reset (`request_idle_reset`, `_already_idle`, graces) | `src/reachy_mini/daemon/backend/abstract.py` |
+| Idle reset (`request_idle_reset`, `_already_idle`, graces) | `src/reachy_mini/daemon/commands.py` |
 | `reset_to_sleep()`, `is_at_sleep_pose()`, `wake_up()` stand-down | `src/reachy_mini/daemon/backend/abstract.py` |
 | Per-motor torque override (`_partial_torque_override`) | `src/reachy_mini/daemon/backend/robot/backend.py` |
 | Slot-free / slot-acquired wiring | `src/reachy_mini/daemon/daemon.py` |

@@ -7,8 +7,8 @@ from pydantic import BaseModel
 
 
 class {{ class_name }}(ReachyMiniApp):
-    # Optional: URL to a custom configuration page for the app
-    # eg. "http://localhost:8042"
+    # Optional: URL to a custom configuration page for the app.
+    # Keep the host 0.0.0.0: with localhost the page only opens on the robot itself.
     custom_app_url: str | None = "http://0.0.0.0:8042"
     # Optional: specify a media backend ("gstreamer", "gstreamer_no_video", "default", etc.)
     # On the wireless, use gstreamer_no_video to optimise CPU usage if the app does not use video streaming

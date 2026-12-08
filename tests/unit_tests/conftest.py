@@ -325,6 +325,14 @@ def sim_backend() -> Generator[object, None, None]:
 
 
 @pytest.fixture()
+def sim_commands(sim_backend: object) -> object:
+    """Command layer (``CommandServer``) bound to ``sim_backend``."""
+    from reachy_mini.daemon.commands import CommandServer
+
+    return CommandServer(sim_backend)  # type: ignore[arg-type]
+
+
+@pytest.fixture()
 def router_app():
     """Build a TestClient with a single router mounted on a bare FastAPI app.
 

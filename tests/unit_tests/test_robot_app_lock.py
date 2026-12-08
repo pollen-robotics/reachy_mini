@@ -466,7 +466,7 @@ def test_remote_acquired_handler_not_fired_on_local_acquire() -> None:
     """Local-app acquisition must not fire the remote-acquired hook.
 
     It has its own cancel path (``AppManager.start_app`` calls
-    ``backend.cancel_idle_reset()`` directly).
+    ``commands.cancel_idle_reset()`` directly).
     """
     lock = RobotAppLock()
     calls: list[str] = []

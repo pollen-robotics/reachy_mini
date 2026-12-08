@@ -229,13 +229,16 @@ class RobotBackend(Backend):
             and self.pose_publisher is not None
         ):
             try:
-                head_positions, antenna_positions = self.get_all_joint_positions()
+                head_positions, antenna_positions, read_time = (
+                    self._read_joint_positions()
+                )
 
                 # Update the head kinematics model with the current head positions
                 self.update_head_kinematics_model(
                     np.array(head_positions),
                     np.array(antenna_positions),
                 )
+                self._present_head_pose_time = read_time
 
                 self.step_head_tracking()
 
@@ -472,14 +475,42 @@ class RobotBackend(Backend):
                     and the second list is for the antenna joint positions.
 
         """
+        head, antennas, _ = self._read_joint_positions()
+        return head, antennas
+
+    # The motor read loop runs at the control-loop rate, so a reading handed
+    # over by get_last_position() is normally less than two periods old. An
+    # older or future stamp means it cannot be trusted as a read time.
+    _MAX_POSITION_READ_AGE_S = 0.1
+
+    def _read_joint_positions(
+        self,
+    ) -> tuple[list[float], list[float], float | None]:
+        """Return head and antenna joint positions and when they were read.
+
+        The read time is in ``time.monotonic()`` seconds, converted from the
+        motor controller's wall-clock stamp, or None if the stamp is missing
+        or implausible.
+        """
         assert self.c is not None, "Motor controller not initialized or already closed."
         positions = self.c.get_last_position()
+        read_time = self._position_read_monotonic(
+            getattr(positions, "timestamp", None), time.time(), time.monotonic()
+        )
+        head = [positions.body_yaw] + list(positions.stewart)
+        return head, list(positions.antennas), read_time
 
-        yaw = positions.body_yaw
-        antennas = positions.antennas
-        dofs = positions.stewart
-
-        return [yaw] + list(dofs), list(antennas)
+    @classmethod
+    def _position_read_monotonic(
+        cls, stamp: float | None, wall_now: float, monotonic_now: float
+    ) -> float | None:
+        """Convert a wall-clock read stamp to monotonic time, if plausible."""
+        if stamp is None:
+            return None
+        age = wall_now - float(stamp)
+        if not 0.0 <= age <= cls._MAX_POSITION_READ_AGE_S:
+            return None
+        return monotonic_now - age
 
     def get_present_head_joint_positions(
         self,
