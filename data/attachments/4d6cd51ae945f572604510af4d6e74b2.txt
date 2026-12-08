@@ -1,0 +1,2 @@
+INFO     reachy_mini.daemon.backend.abstract:abstract.py:127 Using AnalyticalKinematics kinematics engine
+WARNING  reachy_mini.daemon.backend.abstract:commands.py:783 upload_audio_chunk: no slot 'ghost', dropping chunk 0

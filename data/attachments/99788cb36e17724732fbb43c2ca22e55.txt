@@ -1,0 +1,1 @@
+WARNING  reachy_mini.vision.face_tracking:face_tracking.py:384 Face tracking: 30 consecutive frames without a capture-time head pose; they are skipped.

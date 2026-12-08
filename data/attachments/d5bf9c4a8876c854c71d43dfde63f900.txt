@@ -1,1 +1,0 @@
-WARNING  reachy_mini.vision.face_tracking:face_tracking.py:378 Face tracking: camera frames carry no capture time; using the head pose at arrival, which can overshoot while the head moves.
