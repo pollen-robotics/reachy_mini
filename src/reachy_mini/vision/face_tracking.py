@@ -186,7 +186,8 @@ class Tracker:
     """Track one face: acquire the largest, then follow it by its room direction.
 
     Matching by direction in the room rather than position in the picture keeps
-    the same person when the head turns, while tracking or across a pause. The
+    the same person while tracking, when the head turns. A pause starts afresh
+    (the detection worker replaces the tracker), as before this change. The
     state of the followed person is just a direction and a miss count, so
     following several people means keeping one such state per person.
     """
@@ -556,6 +557,10 @@ class _DetectionWorker:
                         # Disconnect while paused so the daemon serves nothing to this client.
                         pipeline.set_state(Gst.State.NULL)
                         playing = False
+                        # After a pause, start afresh: re-acquire the largest
+                        # face instead of looking for the person where they
+                        # were before the pause.
+                        self._selector = Tracker()
                     self._active.wait(0.2)
                     continue
                 if not playing:

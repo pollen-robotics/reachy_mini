@@ -206,11 +206,11 @@ def test_another_person_far_away_in_the_room_is_not_taken() -> None:
     assert not _read_target(tracker).detected
 
 
-def test_after_a_pause_the_same_person_wins_over_a_larger_face() -> None:
-    """Two people in view: after the head turns during a pause, keep the same one.
+def test_while_tracking_the_same_person_wins_over_a_larger_face() -> None:
+    """Two people in view: when the head turns, keep the same one.
 
-    Forgetting the track on pause (the earlier workaround) would pick the
-    larger face, here a second person nearer to the robot.
+    In the picture both faces move; matching by picture position could take
+    the larger face, here a second person nearer to the robot.
     """
     worker, tracker = _make_worker()
     me, other = 0.0, 35.0
@@ -222,8 +222,8 @@ def test_after_a_pause_the_same_person_wins_over_a_larger_face() -> None:
         _D,
         np.eye(4),
     )
-    # Pause; the head turns 25 degrees towards the other person, who is now
-    # nearer the centre and appears larger (closer to the robot).
+    # The head turns 25 degrees towards the other person, who is now nearer
+    # the centre and appears larger (closer to the robot).
     head = _yaw_pose(25.0)
     worker._process_detections(
         [
