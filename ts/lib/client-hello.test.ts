@@ -47,4 +47,32 @@ describe('resolvePublicSpaceId', () => {
         fetchMock.mockImplementation(reply);
         expect(await resolvePublicSpaceId()).toBe('private');
     });
+
+    it.each([
+        'pollen-robotics-marionette-js.static.hf.space',
+        'pollen-robotics-marionette-js.hf.space',
+    ])('looks the Space up by its subdomain on %s', async (hostname) => {
+        vi.stubGlobal('location', { hostname });
+        fetchMock.mockResolvedValue(Response.json({ id: 'pollen-robotics/marionette-js', private: false }));
+        expect(await resolvePublicSpaceId()).toBe('pollen-robotics/marionette-js');
+        expect(fetchMock).toHaveBeenCalledWith(
+            'https://huggingface.co/api/spaces/by-subdomain/pollen-robotics-marionette-js',
+            expect.objectContaining({ credentials: 'omit' }),
+        );
+    });
+
+    it('reports private when the subdomain lookup is refused', async () => {
+        vi.stubGlobal('location', { hostname: 'john-secret.static.hf.space' });
+        fetchMock.mockResolvedValue(new Response('{}', { status: 401 }));
+        expect(await resolvePublicSpaceId()).toBe('private');
+    });
+
+    it.each(['localhost', 'example.com', 'evil.hf.space.example.com'])(
+        'sends nothing on %s',
+        async (hostname) => {
+            vi.stubGlobal('location', { hostname });
+            expect(await resolvePublicSpaceId()).toBeUndefined();
+            expect(fetchMock).not.toHaveBeenCalled();
+        },
+    );
 });
