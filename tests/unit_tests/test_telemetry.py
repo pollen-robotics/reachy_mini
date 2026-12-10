@@ -657,3 +657,76 @@ def test_stop_sends_the_use_since_the_last_tick(
     sent = [e for call in isolated.call_args_list for e in call.kwargs["json"]["batch"]]
     ticks = [e["properties"] for e in sent if e["event"] == "usage_tick"]
     assert [t["active_s"] for t in ticks] == [2400]
+
+
+@pytest.mark.parametrize(
+    ("tag", "hat"),
+    [
+        ((False, False, False, None), None),
+        ((True, True, False, None), "blank"),
+        ((True, False, False, None), "unreadable"),
+        ((True, False, True, "hf_chef_bot_appetit"), "chef_bot_appetit"),
+        ((True, False, True, "hf_queen_antennette"), "queen_antennette"),
+        ((True, False, True, "hf_captain_circuit"), "captain_circuit"),
+        ((True, False, True, "hf_noir_detective"), "builtin"),
+        ((True, False, True, "usr_my secret bot"), "user"),
+        ((True, False, True, "https://example.com/me"), "other"),
+    ],
+)
+def test_hats_are_named_only_for_the_pack(
+    tag: tuple[bool, bool, bool, str | None], hat: str | None
+) -> None:
+    """Only the 3 Accessory Pack personalities are named; a user's never is."""
+    assert tm.hat_for_tag(*tag) == hat
+
+
+def _hat(t: tm.Telemetry, uid: str | None, content: str | None) -> None:
+    t.note_nfc_tag(uid, uid is not None, False, True, content)
+
+
+def test_nfc_tag_placed_once_per_placement(client: tm.Telemetry) -> None:
+    """Polls of the same tag report it once; taking it off and back again twice."""
+    _start(client)
+    for _ in range(3):
+        _hat(client, "04AA", "hf_captain_circuit")
+    _hat(client, None, None)
+    _hat(client, "04AA", "hf_captain_circuit")
+    _hat(client, "04BB", "usr_mine")
+    assert [p["hat"] for p in _props(client, "nfc_tag_placed")] == [
+        "captain_circuit",
+        "captain_circuit",
+        "user",
+    ]
+    assert all("04" not in json.dumps(p) for p in _props(client, "nfc_tag_placed"))
+
+
+def test_usage_tick_lists_the_hats_worn(client: tm.Telemetry) -> None:
+    """A hat counts in every window it was on the reader, like an app."""
+    _start(client)
+    client.session_begin("app:x", "python_app", "pollen-robotics/hello")
+    _hat(client, "04AA", "hf_chef_bot_appetit")
+    _hat(client, "04BB", "hf_queen_antennette")  # swapped within the window
+    client._usage_tick()
+    client._usage_tick()  # the crown is still on
+    _hat(client, None, None)
+    client._usage_tick()  # it was on at the start of this window
+    client._usage_tick()  # nothing worn anymore
+    assert [t["hats"] for t in _props(client, "usage_tick")] == [
+        ["chef_bot_appetit", "queen_antennette"],
+        ["queen_antennette"],
+        ["queen_antennette"],
+        [],
+    ]
+
+
+def test_nfc_reader_reported_once_even_before_telemetry_starts(
+    client: tm.Telemetry,
+) -> None:
+    """A reader seen before activation is reported with daemon_started, once."""
+    client.note_nfc_reader("1.0")  # inactive: nothing queued yet
+    _start(client)
+    client.note_nfc_reader("1.0")  # a USB replug in the same run
+    client.note_nfc_reader("weird\nversion")
+    assert _props(client, "nfc_reader_connected") == [
+        {**_props(client, "nfc_reader_connected")[0], "board_version": "1.0"}
+    ]
