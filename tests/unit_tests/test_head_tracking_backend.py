@@ -41,6 +41,7 @@ class DummyTracker:
         self.published_times: list[float | None] = []
         self.published_poses: list[np.ndarray] = []
         self.target = target
+        self.sound = True
 
     def start(self, camera_specs: object) -> None:
         """Record that the tracker was started."""
@@ -357,18 +358,43 @@ def test_tracking_aim_pitches_down_by_the_trim() -> None:
     assert abs(yaw - 0.2) < 1e-9
 
 
+def test_voice_target_is_a_level_look_and_no_face() -> None:
+    """A voice target aims without the face trim and reports no face."""
+    backend = _make_backend()
+    backend._tracking_enabled = True
+    backend._tracker = DummyTracker(
+        target=TrackingTarget(
+            seq=1,
+            detected=False,
+            rotation=R.from_euler("z", 0.8).as_matrix(),
+            x=None,
+            y=None,
+            face_roll=None,
+            heard=True,
+        )
+    )
+
+    backend.step_head_tracking()
+
+    assert backend._tracking_target_rpy == pytest.approx((0.0, 0.0, 0.8))
+    assert backend._tracking_weight == 1.0
+    assert backend.get_tracked_face().detected is False
+
+
 def test_enable_head_tracking_hands_frame_capture_times_to_the_tracker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The tracker is built with the media server's capture-time lookup."""
+    """The tracker is built with the capture-time and DoA lookups."""
     import reachy_mini.daemon.backend.abstract as abstract
 
     built: list[object] = []
 
     class SpyTracker(DummyTracker):
-        def __init__(self, frame_timestamp_lookup: object = None) -> None:
+        def __init__(
+            self, frame_timestamp_lookup: object = None, doa_lookup: object = None
+        ) -> None:
             super().__init__()
-            built.append(frame_timestamp_lookup)
+            built.extend([frame_timestamp_lookup, doa_lookup])
 
     def lookup(offset: int) -> float | None:
         return None
@@ -380,7 +406,7 @@ def test_enable_head_tracking_hands_frame_capture_times_to_the_tracker(
     )
 
     assert backend.enable_head_tracking(weight=1.0) is True
-    assert built == [lookup]
+    assert built == [lookup, backend.latest_doa_reading]
     backend.disable_head_tracking()
 
 

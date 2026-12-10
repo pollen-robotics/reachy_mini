@@ -112,6 +112,23 @@ def test_read_doa_starts_poller_and_serves_cache() -> None:
     backend._doa_stop.set()
 
 
+def test_latest_doa_reading_carries_the_read_time() -> None:
+    """Face tracking gets the reading with the monotonic time it was read."""
+    fake = FakeDoA(reading=(0.5, True))
+    backend = _make_backend(fake)
+    backend.DOA_POLL_INTERVAL_S = 0.01  # type: ignore[misc]
+    before = time.monotonic()
+
+    assert _wait_for(lambda: backend.latest_doa_reading() is not None)
+    reading = backend.latest_doa_reading()
+    assert reading is not None
+    angle, speech, read_at = reading
+    assert (angle, speech) == (0.5, True)
+    assert before <= read_at <= time.monotonic()
+
+    backend._doa_stop.set()
+
+
 def test_poller_stops_when_demand_ceases_and_clears_cache() -> None:
     """The poller exits after DOA_IDLE_STOP_S and never serves a pre-idle reading."""
     fake = FakeDoA()

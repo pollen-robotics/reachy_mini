@@ -256,6 +256,281 @@ def test_tracker_needs_a_confident_face_to_acquire_but_keeps_a_weaker_one() -> N
     assert tracker.select([weak], 200, 200) is weak
 
 
+def test_tracker_acquires_a_weaker_face_backed_by_a_voice() -> None:
+    """A face under the score gate is acquired when a voice comes from it."""
+    tracker = Tracker(min_area_frac=0.0, acquire_score=0.75)
+    weak = _seen(SimpleNamespace(**{**vars(_BIG), "score": 0.61}), 55.0)
+    assert tracker.select([weak], 200, 200) is None
+    assert tracker.select([weak], 200, 200, voice_yaw=np.radians(60.0)) is weak
+
+
+def test_tracker_acquires_the_face_nearest_a_voice() -> None:
+    """With a recent voice, the face near it wins over a larger one, a far one never."""
+    tracker = Tracker(min_area_frac=0.0)
+    big_far, small_near = _seen(_BIG, 0.0), _seen(_SMALL, 55.0)
+    assert tracker.select([big_far], 200, 200, voice_yaw=np.radians(60.0)) is None
+    assert (
+        tracker.select([big_far, small_near], 200, 200, voice_yaw=np.radians(60.0))
+        is small_near
+    )
+
+
+def test_speech_run_needs_sustained_speech_from_aside() -> None:
+    """Speech counts after 0.4 s, as a world yaw, flagged when in view."""
+    run = face_tracking._SpeechRun()
+    front = np.pi / 2
+    aside = np.radians(30.0)  # 60 degrees to the left of the head
+    assert run.update(front, True, 0.0, np.eye(3)) is None
+    assert run.update(aside, True, 0.0, np.eye(3)) is None
+    assert run.update(aside, True, 0.2, np.eye(3)) is None
+    heard = run.update(aside, True, 0.5, np.eye(3))
+    assert heard is not None
+    assert heard[:2] == pytest.approx((np.radians(60.0), 0.0))
+    assert not heard[2]
+    # A pause in the speech ends the run.
+    assert run.update(aside, False, 0.6, np.eye(3)) is None
+    assert run.update(aside, True, 0.7, np.eye(3)) is None
+
+
+def test_speech_run_is_placed_from_the_head_and_never_behind() -> None:
+    """The head's yaw adds to the voice's; the front/back ambiguity clamps to the side."""
+    run = face_tracking._SpeechRun()
+    head = _yaw_pose(60.0)[:3, :3]
+    aside = np.radians(30.0)
+    run.update(aside, True, 0.0, head)
+    heard = run.update(aside, True, 0.5, head)
+    assert heard is not None
+    assert heard[0] == pytest.approx(np.pi / 2)  # 120 degrees, clamped
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _voice_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[_DetectionWorker, FaceTracker, _Clock, list[object]]:
+    """Worker with a fake clock and a settable DoA reading."""
+    clock = _Clock()
+    monkeypatch.setattr(face_tracking.time, "monotonic", clock)
+    reading: list[object] = [None]
+    tracker = FaceTracker()
+    worker = _DetectionWorker(
+        ReachyMiniLiteCamSpecs(),
+        tracker,
+        threading.Event(),
+        threading.Event(),
+        tracker._pose_history,
+        None,
+        lambda: reading[0],  # type: ignore[arg-type, return-value]
+    )
+    return worker, tracker, clock, reading
+
+
+def _frame(
+    worker: _DetectionWorker,
+    tracker: FaceTracker,
+    clock: _Clock,
+    reading: list[object],
+    t: float,
+    faces: list[SimpleNamespace],
+    doa_angle: float | None,
+    head_yaw_deg: float = 0.0,
+) -> TrackingTarget:
+    """Process one frame at ``t`` with speech from ``doa_angle`` (None: silence)."""
+    clock.now = 100.0 + t
+    head = _yaw_pose(head_yaw_deg)
+    tracker.publish_head_pose(head[:3, :3], timestamp=clock.now)
+    reading[0] = (
+        (0.0, False, clock.now) if doa_angle is None else (doa_angle, True, clock.now)
+    )
+    worker._process_detections(faces, 101, 101, _K, _D, head)
+    return _read_target(tracker)
+
+
+_VOICE_60_LEFT = float(np.radians(30.0))  # head-frame DoA of a voice 60 deg left
+
+
+def test_a_voice_leads_the_head_when_no_face_is_seen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sustained speech from aside, with no face, becomes a level look toward it."""
+    worker, tracker, clock, reading = _voice_worker(monkeypatch)
+    targets = [
+        _frame(worker, tracker, clock, reading, k / 10, [], _VOICE_60_LEFT)
+        for k in range(6)
+    ]
+    assert not any(t.heard for t in targets[:4])  # under 0.4 s: not yet
+    assert targets[-1].heard and not targets[-1].detected
+    yaw = np.radians(60.0)
+    np.testing.assert_allclose(
+        targets[-1].rotation[:, 0], [np.cos(yaw), np.sin(yaw), 0.0], atol=1e-6
+    )
+
+
+def test_speech_in_view_with_no_face_tilts_the_head_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Someone talking above the camera: the head tilts up slowly, then gives up."""
+    worker, tracker, clock, reading = _voice_worker(monkeypatch)
+    targets = [
+        _frame(worker, tracker, clock, reading, k / 10, [], np.pi / 2)
+        for k in range(50)
+    ]
+    heard = [t for t in targets if t.heard]
+    assert heard and not any(t.detected for t in targets)
+    ups = [float(np.degrees(np.arcsin(t.rotation[2, 0]))) for t in heard]
+    assert ups == sorted(ups) and ups[0] < 5.0
+    assert ups[-1] == pytest.approx(25.0, abs=1e-6)
+    assert not targets[-1].heard  # no face found within 3 s: back to standard
+
+
+def test_a_voice_aside_looks_level_then_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A side voice with no face: the head turns level first, then tilts up."""
+    worker, tracker, clock, reading = _voice_worker(monkeypatch)
+    targets = [
+        _frame(worker, tracker, clock, reading, k / 10, [], _VOICE_60_LEFT)
+        for k in range(40)
+    ]
+    ups = [float(np.degrees(np.arcsin(t.rotation[2, 0]))) for t in targets if t.heard]
+    assert ups[:10] == pytest.approx([0.0] * 10, abs=1e-6)  # first 1 s: level
+    assert ups[-1] == pytest.approx(25.0, abs=1e-6)
+
+
+def test_the_robots_own_noise_never_tilts_the_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Steady "speech" 0.3 rad off the axis (the robot's own noise) is ignored."""
+    worker, tracker, clock, reading = _voice_worker(monkeypatch)
+    targets = [
+        _frame(worker, tracker, clock, reading, k / 10, [], 1.25) for k in range(30)
+    ]
+    assert not any(t.heard for t in targets)
+
+
+def test_speech_in_view_never_takes_the_head_from_a_face(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In-view speech (maybe the robot's own speaker) never counts as a conflict."""
+    worker, tracker, clock, reading = _voice_worker(monkeypatch)
+    edge = _face_at_pixel(_pixel_for(-25.0))
+    targets = [
+        _frame(worker, tracker, clock, reading, k / 10, [edge], np.radians(60.0))
+        for k in range(40)
+    ]
+    assert all(t.detected for t in targets)
+
+
+def test_a_face_seen_recently_keeps_the_head_from_a_voice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A face lost less than a second ago keeps the head: the voice waits."""
+    worker, tracker, clock, reading = _voice_worker(monkeypatch)
+    _frame(worker, tracker, clock, reading, 0.0, [_face_at_pixel(50.0)], None)
+    targets = [
+        _frame(worker, tracker, clock, reading, k / 10, [], _VOICE_60_LEFT)
+        for k in range(1, 13)
+    ]
+    assert not any(t.heard for t in targets[:9])
+    assert targets[-1].heard
+
+
+def test_a_voice_talking_aside_takes_the_head_from_a_silent_face(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2 s of speech away from the tracked face turns the head to the talker.
+
+    The silent face is then left alone, and the face found near the voice is
+    the one tracked.
+    """
+    worker, tracker, clock, reading = _voice_worker(monkeypatch)
+    silent = _face_at_pixel(50.0)
+    targets = [
+        _frame(worker, tracker, clock, reading, k / 10, [silent], _VOICE_60_LEFT)
+        for k in range(23)
+    ]
+    first_heard = next(k for k, t in enumerate(targets) if t.heard)
+    assert all(t.detected for t in targets[:first_heard])
+    assert 20 <= first_heard <= 21  # 2 s after the speech started
+    # Still in view, the silent face is not taken back while the voice is fresh.
+    assert not targets[-1].detected
+    # The head has turned to the talker: now in view (and so no longer
+    # "aside"), it is acquired over the silent face.
+    talker = _face_at_pixel(50.0)
+    silent_now = _face_at_pixel(_pixel_for(-60.0))
+    target = _frame(
+        worker, tracker, clock, reading, 2.4, [silent_now, talker], None, 60.0
+    )
+    assert target.detected
+    assert np.degrees(
+        np.arctan2(target.rotation[1, 0], target.rotation[0, 0])
+    ) == pytest.approx(60.0, abs=1e-6)
+
+
+def test_a_switch_is_followed_by_a_cooldown(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After a switch, speech is only counted again once a 3 s cooldown is over.
+
+    Times are multiples of 1/8 s so the sums are exact.
+    """
+    worker, *_ = _voice_worker(monkeypatch)
+    face = _seen(_BIG, 0.0)
+    voice = float(np.radians(60.0))
+    takes = [worker._voice_takes_over(face, (voice, 0.0, k / 8)) for k in range(60)]
+    first = takes.index(True)
+    assert first == 16  # 2 s
+    assert takes.index(True, first + 1) == 56  # 3 s cooldown, then 2 s again
+
+
+def test_speech_near_the_face_never_conflicts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tracked person talking (voice within 30 degrees) never takes the head."""
+    worker, *_ = _voice_worker(monkeypatch)
+    face = _seen(_BIG, 40.0)
+    voice = float(np.radians(60.0))
+    assert not any(
+        worker._voice_takes_over(face, (voice, 0.0, k / 8)) for k in range(60)
+    )
+
+
+def test_a_voice_with_no_face_stops_pulling_the_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A TV talking aside takes the head once, then is ignored and the face kept."""
+    worker, tracker, clock, reading = _voice_worker(monkeypatch)
+    silent = _face_at_pixel(50.0)
+    targets = [
+        _frame(worker, tracker, clock, reading, k / 10, [silent], _VOICE_60_LEFT)
+        for k in range(100)
+    ]
+    assert any(t.heard for t in targets[:30])  # the one takeover
+    assert all(t.detected and not t.heard for t in targets[70:])
+
+
+def test_sound_off_ignores_voices(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With sound off, speech never leads the head."""
+    worker, tracker, clock, reading = _voice_worker(monkeypatch)
+    tracker.sound = False
+    targets = [
+        _frame(worker, tracker, clock, reading, k / 10, [], _VOICE_60_LEFT)
+        for k in range(10)
+    ]
+    assert not any(t.heard for t in targets)
+
+
+def test_a_doa_reading_is_used_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same cached reading seen on two frames counts once."""
+    worker, tracker, _, reading = _voice_worker(monkeypatch)
+    for t in (100.0, 100.5):
+        tracker.publish_head_pose(np.eye(3), timestamp=t)
+        reading[0] = (_VOICE_60_LEFT, True, t)
+        heard = worker._hear()
+    assert heard is not None
+    assert worker._hear() is None
+
+
 def _run_worker_pipeline(
     monkeypatch: pytest.MonkeyPatch,
     fake_find: "object | None" = None,

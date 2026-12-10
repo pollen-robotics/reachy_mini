@@ -115,7 +115,8 @@ class Backend:
         # conversation on a non-thread-safe pyusb device, so two of them must
         # never interleave.
         self._doa_usb_lock = threading.Lock()
-        self._last_doa: tuple[float, bool] | None = None
+        # (angle, speech, time.monotonic() of the read)
+        self._last_doa: tuple[float, bool, float] | None = None
         # Monotonic time of the last cache consumer; keeps the poller alive.
         self._doa_demand_ts: float = 0.0
         self._doa_stop = threading.Event()
@@ -579,8 +580,12 @@ class Backend:
             if self._tracking_requested_weight > 0.0:
                 if self._tracker is None:
                     self._tracker = FaceTracker(
-                        self._media_server.pop_camera_frame_timestamp
+                        self._media_server.pop_camera_frame_timestamp,
+                        self.latest_doa_reading,
                     )
+                # Start the DoA poller from here: spawned by the nice-19
+                # detector thread, it would inherit its priority.
+                self.latest_doa_reading()
                 self._tracker.start(self._media_server.camera_specs)
                 self._tracker.set_active(True)
             else:
@@ -650,23 +655,30 @@ class Backend:
                 target = self._tracker.latest()
                 if target is not None and target.seq != self._tracking_seq:
                     self._tracking_seq = target.seq
-                    if target.detected:
+                    if target.detected or target.heard:
                         roll, pitch, yaw = R.from_matrix(target.rotation).as_euler(
                             "xyz"
                         )
+                        # The trim is for faces; a voice gets a level look.
+                        trim = _TRACKING_PITCH_TRIM_RAD if target.detected else 0.0
                         self._tracking_target_rpy = (
                             float(roll),
-                            float(pitch) + _TRACKING_PITCH_TRIM_RAD,
+                            float(pitch) + trim,
                             float(yaw),
                         )
                         self._tracking_weight = self._tracking_requested_weight
+                        # A voice holds the head like a face: recenter 2 s after either.
                         self._last_face_seen = now
-                        self._face_target = FaceTarget(
-                            detected=True,
-                            x=target.x,
-                            y=target.y,
-                            roll=target.face_roll,
-                            ts=now,
+                        self._face_target = (
+                            FaceTarget(
+                                detected=True,
+                                x=target.x,
+                                y=target.y,
+                                roll=target.face_roll,
+                                ts=now,
+                            )
+                            if target.detected
+                            else FaceTarget(detected=False, ts=now)
                         )
                     else:
                         # Hold the last target on a transient loss so the head
@@ -1457,13 +1469,17 @@ class Backend:
                     # Never serve a pre-idle reading to a late consumer.
                     self._last_doa = None
                 return
+            stamped: tuple[float, bool, float] | None = None
             try:
                 with self._doa_usb_lock:
+                    started = time.monotonic()
                     reading = self.doa.get_DoA() if self.doa is not None else None
+                    if reading is not None:
+                        stamped = (*reading, (started + time.monotonic()) / 2)
             except Exception:  # noqa: BLE001 - never kill the poller
-                reading = None
+                stamped = None
             with self._doa_lock:
-                self._last_doa = reading
+                self._last_doa = stamped
             # `wait()` returns True once stopped, False on timeout - so this
             # both paces the poll and exits promptly on shutdown.
             if self._doa_stop.wait(self.DOA_POLL_INTERVAL_S):
@@ -1479,15 +1495,24 @@ class Backend:
         the first poll hasn't landed yet (~one ``DOA_POLL_INTERVAL_S``
         after the first demand).
         """
+        reading = self.latest_doa_reading()
+        if reading is None:
+            return None
+        angle, speech_detected, _ = reading
+        return DoaSnapshot(angle=angle, speech_detected=speech_detected)
+
+    def latest_doa_reading(self) -> tuple[float, bool, float] | None:
+        """Return the cached ``(angle, speech, read time)``, or ``None``.
+
+        Same cache and demand rules as :meth:`read_doa`; the read time is
+        ``time.monotonic()`` seconds, for face tracking to place the reading
+        on its head-pose history.
+        """
         if self.doa is None or not self.doa.available:
             return None
         self._note_doa_demand()
         with self._doa_lock:
-            reading = self._last_doa
-        if reading is None:
-            return None
-        angle, speech_detected = reading
-        return DoaSnapshot(angle=angle, speech_detected=speech_detected)
+            return self._last_doa
 
     def build_state_snapshot(self) -> StateSnapshot:
         """Build the present-state snapshot sent to clients.
