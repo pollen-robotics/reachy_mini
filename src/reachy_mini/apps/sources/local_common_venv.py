@@ -661,6 +661,9 @@ async def install_package(
                 "--python",
                 str(python_path),
             ]
+            if wireless_version and not desktop_app_daemon:
+                # The robot has no GPU: don't let uv pick CUDA wheels for torch.
+                install_cmd += ["--torch-backend", "cpu"]
             if force_reinstall:
                 # Only the app: --force-reinstall re-resolves every dep from the
                 # index, swapping the venv's reachy-mini for the latest stable.
