@@ -41,6 +41,10 @@ and releases them when the module stops:
 | `ctx.media.speaker.wobble(on)` | Moves the head with what is played, as when speaking |
 | `ctx.media.formats()` | The robot's own audio formats (16 kHz stereo) |
 
+Ask a frame in `rgb` to work on its pixels, and keep `jpeg` to send the image
+on (a vision API, say): a JPEG the module decodes is an encode and a decode
+for nothing.
+
 Audio is float32, interleaved. A call that needs a grant the manifest doesn't
 declare fails with an error that says so.
 
