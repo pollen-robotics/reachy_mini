@@ -3381,6 +3381,17 @@
             "minimum": 0.0,
             "title": "Weight",
             "default": 1.0
+          },
+          "follow_with_body": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Follow With Body"
           }
         },
         "type": "object",
