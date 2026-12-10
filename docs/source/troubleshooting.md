@@ -618,6 +618,18 @@ However, since it can be confusing, we will update those motions to avoid this c
 </details>
 
 <details>
+<summary><strong>The head shakes or vibrates during the idle breathing movement</strong></summary>
+
+The breathing movement should be smooth. Heavy vibration or jerky motion is not normal.
+
+- Check that the screws holding the rods are tight, but not over-tightened: they sit in captive nuts, and the plastic can strip.
+- Check that no rod eye is loose. Some play in the rods is normal.
+
+If the head still vibrates, or you hear a crunchy sound, one of the Stewart platform motors may be failing: the other motors overcompensate for it. In that case, see the [motors diagnosis guide](./troubleshooting/motors_diagnosis.md) and contact support.
+
+</details>
+
+<details>
 <summary><strong>Can I modify the appearance (Skins/CAD)?</strong></summary>
 
 * **CAD:** The full STEP files havenot been released yet, but we plan to release them in the future. In the meantime, you can find some STL files in the [assets folder](https://github.com/pollen-robotics/reachy_mini/tree/main/src/reachy_mini/descriptions/reachy_mini/mjcf/assets) of the repository.
