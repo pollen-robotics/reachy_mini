@@ -749,21 +749,27 @@ var SDK_VERSION = "0.0.0-managed-by-ci";
 
 // lib/client-hello.ts
 var PUBLIC_CHECK_TIMEOUT_MS = 5e3;
+var HUB_API = "https://huggingface.co/api/spaces";
 var cached = null;
 function spaceIdFromPage() {
   const id = globalThis.huggingface?.variables?.SPACE_ID;
   return typeof id === "string" && id.includes("/") ? id : void 0;
 }
-async function check(id) {
+function spaceSubdomain() {
+  const host = globalThis.location?.hostname;
+  if (typeof host !== "string") return void 0;
+  return /^([a-z0-9-]+)\.(?:static\.)?hf\.space$/.exec(host)?.[1];
+}
+async function check(url, id) {
   try {
-    const path = id.split("/").map(encodeURIComponent).join("/");
-    const res = await fetch(`https://huggingface.co/api/spaces/${path}`, {
+    const res = await fetch(url, {
       credentials: "omit",
       signal: AbortSignal.timeout(PUBLIC_CHECK_TIMEOUT_MS)
     });
     if (!res.ok) return "private";
     const info = await res.json();
-    return info.private === false ? id : "private";
+    const found = id ?? info.id;
+    return info.private === false && typeof found === "string" && found.includes("/") ? found : "private";
   } catch {
     return "private";
   }
@@ -771,7 +777,14 @@ async function check(id) {
 function resolvePublicSpaceId() {
   if (!cached) {
     const id = spaceIdFromPage();
-    cached = id ? check(id) : Promise.resolve(void 0);
+    const sub = id ? void 0 : spaceSubdomain();
+    if (id) {
+      cached = check(`${HUB_API}/${id.split("/").map(encodeURIComponent).join("/")}`, id);
+    } else if (sub) {
+      cached = check(`${HUB_API}/by-subdomain/${sub}`);
+    } else {
+      cached = Promise.resolve(void 0);
+    }
   }
   return cached;
 }

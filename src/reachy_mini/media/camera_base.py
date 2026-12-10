@@ -23,7 +23,7 @@ from reachy_mini.media.camera_constants import (
     CameraSpecs,
     MujocoCameraSpecs,
 )
-from reachy_mini.media.camera_utils import scale_intrinsics
+from reachy_mini.media.camera_utils import intrinsics_for_resolution
 from reachy_mini.media.gstreamer_utils import get_sample
 
 try:
@@ -136,16 +136,8 @@ class CameraBase(ABC):
                 f"Available resolutions are: {self.camera_specs.available_resolutions}"
             )
 
-        # Rescale intrinsic matrix
-        original_K = self.camera_specs.K
-        original_size: tuple[int, int] = (
-            CameraResolution.R3840x2592at30fps.value[0],
-            CameraResolution.R3840x2592at30fps.value[1],
-        )
-        target_size: tuple[int, int] = (resolution.value[0], resolution.value[1])
-        crop_scale = resolution.value[3]
-        self.resized_K = scale_intrinsics(
-            original_K, original_size, target_size, crop_scale
+        self.resized_K = intrinsics_for_resolution(
+            self.camera_specs, (resolution.value[0], resolution.value[1])
         )
 
         self._apply_resolution(resolution)

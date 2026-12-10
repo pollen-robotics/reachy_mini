@@ -288,6 +288,41 @@ async def test_antenna_watcher_starts_app_on_touch() -> None:
 
 
 @pytest.mark.asyncio
+async def test_antenna_watcher_ignores_the_drop_when_the_motors_switch_off() -> None:
+    mgr = StubAppManager(installed=["foo"], catalog=[])
+    daemon = StubDaemon()
+    task = asyncio.create_task(
+        watch_antennas_for_startup_app(
+            mgr,  # type: ignore[arg-type]
+            daemon,  # type: ignore[arg-type]
+            "foo",
+            idle_poll_interval_s=0.01,
+            blocked_poll_interval_s=0.01,
+        )
+    )
+
+    try:
+        await asyncio.sleep(0.03)
+        # The end of a go-to-sleep: the motors go off and the antennas drop
+        # under their own weight, with no command.
+        daemon.backend.motor_control_mode = MotorControlMode.Disabled
+        for position in (0.1, 0.2, 0.3, 0.4):
+            await asyncio.sleep(0.015)
+            daemon.backend.present = [position, -position]
+        await asyncio.sleep(0.15)
+        assert mgr.started == []
+
+        # A touch from where they came to rest still starts the app.
+        daemon.backend.present = [0.7, -0.4]
+        await asyncio.sleep(0.05)
+        assert mgr.started == ["foo"]
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+@pytest.mark.asyncio
 async def test_antenna_watcher_resets_detector_after_start_failure() -> None:
     mgr = StubAppManager(installed=["foo"], catalog=[])
     daemon = StubDaemon()

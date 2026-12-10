@@ -3174,6 +3174,20 @@
             },
             "type": "array",
             "title": "D"
+          },
+          "calibration_size": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Calibration Size"
+          },
+          "crop": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Crop"
           }
         },
         "type": "object",
@@ -3182,10 +3196,12 @@
           "available_resolutions",
           "default_resolution",
           "K",
-          "D"
+          "D",
+          "calibration_size",
+          "crop"
         ],
         "title": "CameraSpecsResponse",
-        "description": "Full camera specifications as detected by the daemon."
+        "description": "Full camera specifications as detected by the daemon.\n\n``K`` and ``D`` are in ``calibration_size`` pixels; the default stream\nshows the ``crop`` (x, y, w, h) region of that frame, so its matrix is\n``fx * w_stream / w``, ``cx = (cx - x) * w_stream / w`` (same for y)."
       },
       "DaemonState": {
         "type": "string",

@@ -64,25 +64,6 @@ jobs:
       - name: Check the robot runtime bundle is up to date
         run: npm run build:robot-runtime && git diff --exit-code ../src/reachy_mini/apps/js/runtime.js
 
-      # Build the SDK dist/ + host bundles into host/dist/. Required
-      # for the `.`, `./host`, `./host/auto`, `./host/embed`, and
-      # `./host/protocol` subpath exports to resolve in the published
-      # tarball.
-      - name: Build SDK and host bundles
-        run: npm run build
-
-      # Guard against silently shipping a tarball where Vite has inlined
-      # LFS pointer text in place of the real binary assets (see
-      # `lfs: true` note on checkout). Fails the job loudly so the bug
-      # cannot regress unnoticed.
-      - name: Verify bundles contain no LFS pointers
-        run: |
-          if grep -RIn --binary-files=text 'git-lfs.github.com/spec' \
-              host/dist dist 2>/dev/null; then
-            echo "::error::LFS pointer text leaked into built bundles. Did checkout run without lfs: true?"
-            exit 1
-          fi
-
       # pyproject.toml is the single source of truth for the version.
       # Release (stable X.Y.Z)  → publish <py_ver>            on `latest`.
       # Release (prerelease)    → publish <py_ver>            on `rc`
@@ -137,13 +118,26 @@ jobs:
           echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
           npm version "$ver" --no-git-tag-version
 
-      # `prebuild:sdk` already ran gen-version.mjs during the build step
-      # above — but that was BEFORE `npm version` bumped package.json, so
-      # dist/version.js still holds the committed placeholder. Regenerate
-      # lib/version.ts from the bumped manifest and recompile the SDK so
-      # `ReachyMini.version` reports the real published version.
-      - name: Re-stamp SDK version after bump
-        run: npm run gen:version && npm run build:sdk
+      # Build the SDK dist/ + host bundles into host/dist/. Required
+      # for the `.`, `./host`, `./host/auto`, `./host/embed`, and
+      # `./host/protocol` subpath exports to resolve in the published
+      # tarball. Runs after `npm version`: `prebuild:sdk` stamps
+      # lib/version.ts from the bumped manifest, and the host bundles
+      # inline their own copy of the SDK, so both report the real version.
+      - name: Build SDK and host bundles
+        run: npm run build
+
+      # Guard against silently shipping a tarball where Vite has inlined
+      # LFS pointer text in place of the real binary assets (see
+      # `lfs: true` note on checkout). Fails the job loudly so the bug
+      # cannot regress unnoticed.
+      - name: Verify bundles contain no LFS pointers
+        run: |
+          if grep -RIn --binary-files=text 'git-lfs.github.com/spec' \
+              host/dist dist 2>/dev/null; then
+            echo "::error::LFS pointer text leaked into built bundles. Did checkout run without lfs: true?"
+            exit 1
+          fi
 
       # PR: pack to confirm the publish would succeed (tarball
       # layout, manifest validity, no missing files) without
