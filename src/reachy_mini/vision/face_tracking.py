@@ -98,6 +98,10 @@ _UNTIMED_FRAMES_WARNING = 30
 # this correction the drift measured 0.05 deg per 100 deg/s.
 _CAPTURE_TIME_LAG_S = 0.012
 
+# A new face must score this to be acquired (fewer locks on posters and
+# textures); a followed face keeps the detector's own threshold.
+_ACQUIRE_SCORE = 0.75
+
 
 class _RateGate:
     """Time-based frame gate allowing at most ``fps`` detections per second.
@@ -197,26 +201,52 @@ class Tracker:
         min_area_frac: float = 0.003,
         max_jump_deg: float = _MAX_JUMP_DEG,
         max_misses: int = 20,
+        acquire_score: float = _ACQUIRE_SCORE,
     ) -> None:
         """Create a tracker with the given selection gates."""
         self._min_area_frac = min_area_frac
         self._max_jump_deg = max_jump_deg
         self._max_misses = max_misses
+        self._acquire_score = acquire_score
+        self._score_rejections = 0
         self._direction: NDArray[np.float64] | None = None
         self._misses = 0
 
     def select(
         self, observations: list[FaceObservation], width: int, height: int
     ) -> FaceObservation | None:
-        """Pick the face to aim at, or None when no plausible target is present."""
+        """Pick the face to aim at, or None when no plausible target is present.
+
+        A new face must clear the size and score gates.
+        """
         if not observations:
             self._miss()
             return None
         if self._direction is None:
-            chosen = max(observations, key=lambda o: _area(o.face))
-            if _area(chosen.face) < self._min_area_frac * width * height:
+            sized = [
+                o
+                for o in observations
+                if _area(o.face) >= self._min_area_frac * width * height
+            ]
+            candidates = [o for o in sized if o.face.score >= self._acquire_score]
+            if sized and not candidates:
+                # shortcut: the gate is unmeasured; this log is how to tune it.
+                self._score_rejections += 1
+                if self._score_rejections % 50 == 1:
+                    logger.info(
+                        "Face tracking: a face scored %.2f, under the %.2f "
+                        "needed to start following it (%d times so far).",
+                        max(o.face.score for o in sized),
+                        self._acquire_score,
+                        self._score_rejections,
+                    )
+            if not candidates:
                 self._miss()
                 return None
+            chosen = max(candidates, key=lambda o: _area(o.face))
+            logger.info(
+                "Face tracking: following a face scored %.2f.", chosen.face.score
+            )
         else:
             last = self._direction
             chosen = min(observations, key=lambda o: _angle_deg(o.direction, last))

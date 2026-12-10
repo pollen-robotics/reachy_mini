@@ -28,8 +28,11 @@ def _face(
     right_eye: tuple[float, float],
     left_eye: tuple[float, float],
     nose: tuple[float, float],
+    score: float = 0.9,
 ) -> SimpleNamespace:
-    return SimpleNamespace(bbox=bbox, right_eye=right_eye, left_eye=left_eye, nose=nose)
+    return SimpleNamespace(
+        bbox=bbox, right_eye=right_eye, left_eye=left_eye, nose=nose, score=score
+    )
 
 
 def _make_worker() -> tuple[_DetectionWorker, FaceTracker]:
@@ -241,6 +244,16 @@ def test_while_tracking_the_same_person_wins_over_a_larger_face() -> None:
     assert np.degrees(
         np.arctan2(target.rotation[1, 0], target.rotation[0, 0])
     ) == pytest.approx(me, abs=1e-6)
+
+
+def test_tracker_needs_a_confident_face_to_acquire_but_keeps_a_weaker_one() -> None:
+    """A low score is not acquired; once followed, a dip in score keeps the track."""
+    tracker = Tracker(min_area_frac=0.0, acquire_score=0.75)
+    weak = _seen(SimpleNamespace(**{**vars(_BIG), "score": 0.65}), 0.0)
+    strong = _seen(_BIG, 0.0)
+    assert tracker.select([weak], 200, 200) is None
+    assert tracker.select([strong], 200, 200) is strong
+    assert tracker.select([weak], 200, 200) is weak
 
 
 def _run_worker_pipeline(
