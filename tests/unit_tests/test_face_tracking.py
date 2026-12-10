@@ -52,11 +52,12 @@ def _read_target(tracker: FaceTracker) -> TrackingTarget:
     return target
 
 
-# Principal point at (50, 50): a nose there looks straight along the camera axis.
+# Principal point at (50, 50): a face whose aim point (the middle of its box's
+# bottom third) sits there looks straight along the camera axis.
 _K = np.array([[100.0, 0.0, 50.0], [0.0, 100.0, 50.0], [0.0, 0.0, 1.0]])
 _D = np.zeros(5)
 _CENTERED_FACE = _face(
-    (45.0, 45.0, 10.0, 10.0), (48.0, 48.0), (52.0, 48.0), (50.0, 50.0)
+    (45.0, 40.0, 10.0, 12.0), (48.0, 48.0), (52.0, 48.0), (50.0, 50.0)
 )
 
 
@@ -77,6 +78,23 @@ def test_worker_publishes_the_absolute_look_at_orientation() -> None:
     assert target.detected is True
     np.testing.assert_allclose(target.rotation, np.eye(3), atol=1e-6)
     assert target.x == pytest.approx(0.0, abs=1e-9)
+    assert target.y == pytest.approx(0.0, abs=1e-9)
+
+
+def test_worker_aims_at_the_box_bottom_third_not_the_nose() -> None:
+    """The look-at target follows the bottom third of the box, not the nose.
+
+    The box's bottom-third middle sits on the camera axis while the nose is
+    10 px higher, so the target must stay the identity orientation.
+    """
+    worker, tracker = _make_worker()
+    tracker.publish_head_pose(np.eye(3))
+    face = _face((45.0, 40.0, 10.0, 12.0), (48.0, 38.0), (52.0, 38.0), (50.0, 40.0))
+
+    worker._process_detections([face], 101, 101, _K, _D)
+
+    target = _read_target(tracker)
+    np.testing.assert_allclose(target.rotation, np.eye(3), atol=1e-6)
     assert target.y == pytest.approx(0.0, abs=1e-9)
 
 
@@ -167,9 +185,13 @@ def _yaw_pose(yaw_deg: float) -> np.ndarray:
 
 
 def _face_at_pixel(u: float, size: float = 10.0) -> SimpleNamespace:
-    half = size / 2
+    """Return a face whose aim point (bottom third of the box) is at ``(u, 50)``."""
+    top = 50.0 - size * face_tracking._AIM_HEIGHT
     return _face(
-        (u - half, 50.0 - half, size, size), (u - 2.0, 48.0), (u + 2.0, 48.0), (u, 50.0)
+        (u - size / 2, top, size, size),
+        (u - 2.0, top + 2.0),
+        (u + 2.0, top + 2.0),
+        (u, top + 5.0),
     )
 
 

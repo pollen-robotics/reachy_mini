@@ -57,11 +57,6 @@ from reachy_mini.utils.interpolation import (
 )
 from reachy_mini.vision.face_tracking import FaceTracker
 
-# Gaze trim added to lower head-tracking aim pitch. This pose feels better
-# (subjective) and also improves the orientation of the microphone when
-# speaking to it.
-_TRACKING_PITCH_TRIM_RAD = float(np.radians(15.0))
-
 # Set while a play_move runs, so a nested play_move (the initial goto) can tell
 # itself apart from a sibling task re-entering the RLock on the same loop.
 _IN_MOVE: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -682,11 +677,9 @@ class Backend:
                         roll, pitch, yaw = R.from_matrix(target.rotation).as_euler(
                             "xyz"
                         )
-                        # The trim is for faces; a voice gets a level look.
-                        trim = _TRACKING_PITCH_TRIM_RAD if target.detected else 0.0
                         self._tracking_target_rpy = (
                             float(roll),
-                            float(pitch) + trim,
+                            float(pitch),
                             float(yaw),
                         )
                         self._tracking_weight = self._tracking_requested_weight
@@ -805,7 +798,10 @@ class Backend:
             elif move.sound_path is not None and audio_lead_s == 0:
                 self.play_sound(str(move.sound_path))
 
-            t0 = time.time()
+            # Moves are timed with the monotonic clock: the robot has no
+            # real-time clock, so its wall clock jumps when it syncs, often
+            # during the first move after boot.
+            t0 = time.monotonic()
             # Negative audio_lead_s: schedule sound to fire mid-loop,
             # |audio_lead_s| seconds after t0. We hold a reference to
             # the background task so the finally block can cancel it
@@ -830,14 +826,14 @@ class Backend:
                 delayed_sound_task = asyncio.create_task(_delayed_sound())
             interrupted = False
             try:
-                while time.time() - t0 < move.duration:
+                while time.monotonic() - t0 < move.duration:
                     if self._stop_move_requested or (
                         cancel_token is not None and cancel_token.cancelled
                     ):
                         self.logger.info("play_move cancelled, exiting playback loop")
                         interrupted = True
                         break
-                    t = time.time() - t0
+                    t = time.monotonic() - t0
 
                     head, antennas, body_yaw = move.evaluate(t)
                     if head is not None:
@@ -847,7 +843,7 @@ class Backend:
                     if antennas is not None:
                         self.set_target_antenna_joint_positions(antennas)
 
-                    elapsed = time.time() - t0 - t
+                    elapsed = time.monotonic() - t0 - t
                     if elapsed < sleep_period:
                         await asyncio.sleep(sleep_period - elapsed)
                     else:
@@ -947,9 +943,9 @@ class Backend:
             else start_antennas
         )
 
-        t0 = time.time()
-        while time.time() - t0 < duration:
-            t = time.time() - t0
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < duration:
+            t = time.monotonic() - t0
 
             interp_time = time_trajectory(t / duration, method=method)
 

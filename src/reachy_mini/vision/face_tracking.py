@@ -64,7 +64,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from reachy_mini.media.camera_constants import CameraSpecs
-from reachy_mini.media.camera_utils import intrinsics_for_size
+from reachy_mini.media.camera_utils import intrinsics_for_resolution
 from reachy_mini.utils.daemon import CAMERA_PIPE_NAME, CAMERA_SOCKET_PATH
 from reachy_mini.vision.face_detector import Face, FaceDetector
 from reachy_mini.vision.look_at import image_ray_world, look_at_world_pose
@@ -201,11 +201,23 @@ def _area(face: Face) -> float:
     return face.bbox[2] * face.bbox[3]
 
 
+# Aim at the middle of the box's bottom third (about the mouth): aiming at the
+# eyes or nose looks like the robot stares at the hairline, as its camera sits
+# above where people read its gaze.
+_AIM_HEIGHT = 5 / 6
+
+
+def _aim_pixel(face: Face) -> tuple[float, float]:
+    """Return the aim point in pixels: the middle of the box's bottom third."""
+    x, y, w, h = face.bbox
+    return x + w / 2, y + h * _AIM_HEIGHT
+
+
 def _center(face: Face, width: int, height: int) -> tuple[float, float]:
-    # Aim at the nose, because centering on the eye midpoint makes the robot look slightly above.
+    u, v = _aim_pixel(face)
     return (
-        face.nose[0] / max(width - 1, 1) * 2 - 1,
-        face.nose[1] / max(height - 1, 1) * 2 - 1,
+        u / max(width - 1, 1) * 2 - 1,
+        v / max(height - 1, 1) * 2 - 1,
     )
 
 
@@ -683,9 +695,7 @@ class _DetectionWorker:
         observations = [
             FaceObservation(
                 face,
-                image_ray_world(
-                    face.nose[0], face.nose[1], camera_matrix, distortion, head_pose
-                ),
+                image_ray_world(*_aim_pixel(face), camera_matrix, distortion, head_pose),
             )
             for face in faces
         ]
@@ -816,7 +826,6 @@ class _DetectionWorker:
                 )
                 return
 
-        crop_scale = self._camera_specs.default_resolution.value[3]
         camera_matrix: NDArray[np.float64] | None = None
         rate_gate = _RateGate(_DETECTION_FPS)
         playing = False
@@ -874,8 +883,8 @@ class _DetectionWorker:
                     buf.extract_dup(0, buf.get_size()), dtype=np.uint8
                 ).reshape((frame_height, frame_width, 3))
                 if camera_matrix is None:
-                    camera_matrix = intrinsics_for_size(
-                        self._camera_specs.K, crop_scale, (frame_width, frame_height)
+                    camera_matrix = intrinsics_for_resolution(
+                        self._camera_specs, (frame_width, frame_height)
                     )
                 faces = detector.detect(frame)
                 # Looked up after inference: by now the history covers the

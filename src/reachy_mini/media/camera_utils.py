@@ -13,34 +13,34 @@ Note:
 
 Functions:
     undistort_points: Convert distorted pixel coordinates to normalized camera coordinates.
-    scale_intrinsics: Scale camera intrinsics for different resolutions with cropping.
+    intrinsics_for_crop: Camera matrix for a frame showing a crop of the calibration frame.
+    intrinsics_to_calibration_frame: The inverse, back to the calibration frame.
+    intrinsics_for_resolution: Camera matrix of a CameraSpecs for a frame size.
+    default_crop: Region of the calibration frame the daemon's stream shows.
 
 Example:
     ```python
-    from reachy_mini.media.camera_utils import undistort_points, scale_intrinsics
+    from reachy_mini.media.camera_utils import intrinsics_for_crop, undistort_points
     import numpy as np
 
     # Undistort a pixel coordinate using camera intrinsics K and distortion D
-    K = np.array([[800.0, 0, 640.0], [0, 600.0, 360.0], [0, 0, 1.0]])
+    K = np.array([[800.0, 0, 640.0], [0, 800.0, 360.0], [0, 0, 1.0]])
     D = np.zeros(5)  # No distortion
     x_n, y_n = undistort_points(800.0, 480.0, K, D)
 
-    # Scale intrinsics for a different resolution with cropping
-    K_original = np.array([[1000.0, 0, 640.0], [0, 1000.0, 360.0], [0, 0, 1.0]])
-    K_new = scale_intrinsics(
-        K_original,
-        original_size=(1280, 720),
-        target_size=(640, 480),
-        crop_scale=1.0
-    )
+    # K for a 640x360 frame showing the (320, 180, 640, 360) region of K's frame
+    K_new = intrinsics_for_crop(K, (320, 180, 640, 360), (640, 360))
     ```
 
 """
 
-from typing import Tuple
+from typing import TYPE_CHECKING, Tuple
 
 import numpy as np
 import numpy.typing as npt
+
+if TYPE_CHECKING:
+    from reachy_mini.media.camera_constants import CameraSpecs
 
 
 def undistort_points(
@@ -177,72 +177,52 @@ def undistort_points(
     return float(x), float(y)
 
 
-def scale_intrinsics(
-    K_original: npt.NDArray[np.float64],
-    original_size: Tuple[int, int],
-    target_size: Tuple[int, int],
-    crop_scale: float,
+Crop = Tuple[int, int, int, int]
+
+
+def intrinsics_for_crop(
+    K: npt.NDArray[np.float64], crop: Crop, size: Tuple[int, int]
 ) -> npt.NDArray[np.float64]:
-    """Scale camera intrinsics for a different resolution with cropping.
+    """Return ``K`` for a frame of ``size`` (w, h) showing ``crop`` (x, y, w, h).
 
-    Args:
-        K_original: Original 3x3 camera matrix
-        original_size: (width, height) of original calibration
-        target_size: (width, height) of target resolution
-        crop_scale: Scale factor due to digital zoom/crop (>1 means more zoomed in)
-
-    Returns:
-        K_scaled: Adjusted camera matrix for target resolution
-
+    ``crop`` is in the pixels ``K`` was calibrated on. Each axis is scaled on
+    its own, so a crop whose aspect ratio differs from ``size`` gives the
+    stretched pixels the converter actually produces.
     """
-    K_scaled: npt.NDArray[np.float64] = K_original.copy()
-
-    orig_w, orig_h = original_size
-    target_w, target_h = target_size
-
-    # Extract original parameters
-    fx = K_original[0, 0]
-    fy = K_original[1, 1]
-    cx = K_original[0, 2]
-    cy = K_original[1, 2]
-
-    # Focal length scaling has two components:
-    # 1. Resolution scaling: focal length in pixels scales with image dimensions
-    # 2. Crop/zoom scaling: cropping increases effective focal length
-
-    resolution_scale_x = target_w / orig_w
-    resolution_scale_y = target_h / orig_h
-
-    fx_scaled = fx * resolution_scale_x * crop_scale
-    fy_scaled = fy * resolution_scale_y * crop_scale
-
-    # Principal point scales with resolution
-    # For centered crop, it stays at the image center after scaling
-    cx_scaled = (cx / orig_w) * target_w
-    cy_scaled = (cy / orig_h) * target_h
-
-    K_scaled[0, 0] = fx_scaled
-    K_scaled[1, 1] = fy_scaled
-    K_scaled[0, 2] = cx_scaled
-    K_scaled[1, 2] = cy_scaled
-
-    return K_scaled
+    x, y, cw, ch = crop
+    sx, sy = size[0] / cw, size[1] / ch
+    K_out: npt.NDArray[np.float64] = K.astype(np.float64)
+    K_out[0] = (K[0] - [0, 0, x]) * sx
+    K_out[1] = (K[1] - [0, 0, y]) * sy
+    return K_out
 
 
-# The Reachy Mini K is calibrated at the full sensor resolution.
-_CALIBRATION_SIZE = (3840, 2592)
-
-
-def intrinsics_for_size(
-    K: npt.NDArray[np.float64],
-    crop_scale: float,
-    target_size: Tuple[int, int],
+def intrinsics_to_calibration_frame(
+    K: npt.NDArray[np.float64], crop: Crop, size: Tuple[int, int]
 ) -> npt.NDArray[np.float64]:
-    """Return the camera matrix scaled to a streamed frame size.
+    """Inverse of ``intrinsics_for_crop``: K of a ``size`` frame back to the calibration frame."""
+    x, y, cw, ch = crop
+    K_cal: npt.NDArray[np.float64] = K.astype(np.float64)
+    K_cal[0] = K[0] * cw / size[0] + [0, 0, x]
+    K_cal[1] = K[1] * ch / size[1] + [0, 0, y]
+    return K_cal
 
-    Scales the full-sensor calibration to ``target_size`` unless ``K`` already
-    matches that size (e.g. webcams calibrated at their stream resolution).
+
+def default_crop(specs: "CameraSpecs") -> Crop:
+    """Region of the calibration frame the default mode shows."""
+    size = specs.default_resolution.value[:2]
+    cal_w, cal_h = specs.calibration_size or size
+    return specs.mode_crop.get(size, (0, 0, cal_w, cal_h))
+
+
+def intrinsics_for_resolution(
+    specs: "CameraSpecs", size: Tuple[int, int]
+) -> npt.NDArray[np.float64]:
+    """Return the camera matrix of ``specs`` for a frame of ``size`` (w, h).
+
+    The daemon only captures ``specs.default_resolution``, which shows
+    ``default_crop(specs)`` of the calibration frame. Any other size an SDK
+    client gets is that stream resized on each axis, which
+    ``intrinsics_for_crop`` models.
     """
-    if crop_scale != 1.0 or K[0, 2] > target_size[0] or K[1, 2] > target_size[1]:
-        return scale_intrinsics(K, _CALIBRATION_SIZE, target_size, crop_scale)
-    return K.copy()
+    return intrinsics_for_crop(specs.K, default_crop(specs), size)

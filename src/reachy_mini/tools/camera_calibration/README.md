@@ -10,11 +10,31 @@ This directory contains tools for calibrating the Reachy Mini camera using a Cha
 - Marker length: 15.58mm
 - Legacy pattern: Enabled (required for proper detection)
 
+## How the camera geometry works
+
+The daemon captures **one camera mode only** (Lite 1920x1080, Wireless
+1280x720) and shares it with every client. That stream shows a region of the
+calibration frame, the `crop` (x, y, w, h):
+
+- **Lite**: `K` is calibrated on the 3840x2592 USB mode; 1080p is the
+  3840x2160 center crop, halved (`mode_crop` in `camera_constants.py`).
+- **Wireless**: `K` is in native sensor pixels (4608x2592), calibrated on the
+  whole sensor field. 720p is the 3072x1728 center of the sensor, 2x2 binned;
+  the daemon pins that sensor mode and crop (`sensor-config`, `scaler-crop`)
+  so an OS update cannot change it. Both are in `GET /api/camera/specs`.
+
+Any other resolution an SDK client asks for with `set_resolution()` is that
+stream resized on each axis. `camera_utils.intrinsics_for_resolution` builds
+`K` for all of this; `media.camera.K` in the SDK uses it.
+
+Check the sensor mode and crop libcamera uses on a Wireless with
+`media-ctl -d /dev/media0 -p` while the daemon streams.
+
 ## Calibration Workflow
 
 ### 1. Acquire Calibration Images
 
-Use `acquire.py` to capture calibration images at the highest resolution (3840x2592):
+Use `acquire.py` to capture images from the daemon's stream:
 
 ```bash
 # With display (GUI mode)
@@ -24,20 +44,30 @@ python acquire.py
 python acquire.py --headless
 ```
 
-**GUI Mode:**
-- The camera will automatically use the maximum available resolution
+To calibrate the **whole Wireless sensor field** (as the specs are), capture
+outside the daemon instead, on the robot: release the camera
+(`curl -X POST localhost:8000/api/media/release`), record the full-field
+binned mode, then `.../api/media/acquire` when done:
+
+```bash
+mkdir -p ~/fullfield && gst-launch-1.0 libcamerasrc \
+  sensor-config="sensor/config,width=2304,height=1296,depth=10" \
+  ! video/x-raw,width=2304,height=1296,format=YUY2,framerate=30/1 \
+  ! videorate ! video/x-raw,framerate=1/2 ! videoconvert ! pngenc \
+  ! multifilesink location=$HOME/fullfield/%03d.png
+```
+
+Then write `capture.yaml` next to the images by hand: `stream_size: [2304, 1296]`,
+`crop: [0, 0, 4608, 2592]`, `calibration_size: [4608, 2592]`.
+
 - Move the Charuco board to different positions and angles
-- Press **Enter** in the camera window to capture an image (aim for 20-30 images)
-- Vary the board position: different distances, angles, and locations in the frame
-- Press **'q'** to quit
+- Cover the whole frame, corners and edges included: that is where the
+  distortion is strongest (aim for 30+ images)
+- GUI: press **Enter** in the camera window to capture, **'q'** to quit
+- Headless: press **Enter** in the terminal to capture, type **'q'** to quit
 
-**Headless Mode (for Raspberry Pi/wireless version):**
-- No display required
-- Position the board, then press **Enter** in terminal to capture
-- Type **'q'** and press Enter to quit
-- Images saved with confirmation messages
-
-Images will be saved to `./images/`
+Images are saved to `./images/`, with `capture.yaml` (stream size and sensor
+crop) for the next step.
 
 ### 2. Calibrate the Camera
 
@@ -57,67 +87,24 @@ The script will:
 - Detect Charuco corners in each image
 - Perform camera calibration using rational distortion model
 - Save calibration parameters to YAML file
-- Display RMS reprojection error (should be < 0.5 pixels for good calibration)
+- Display RMS reprojection error (should be < 1 pixel for good calibration)
+- With `capture.yaml`, also print and save `K` in the calibration frame
+  (`camera_matrix_calibration_frame`), the form `CameraSpecs.K` takes
 
-### 3. Scale Calibration for Other Resolutions
+### 3. Visualize Undistorted Feed
 
-The calibration is performed at the highest resolution (3840x2592). Other resolution modes use cropping/digital zoom:
-
-- R3840x2160: ~11% crop (vertical)
-- R3264x2448: ~11% crop (both axes)
-- R1920x1080: ~11% crop (vertical)
-
-Use the scaling script to generate adjusted calibration files for all resolution modes:
+Check the calibration by viewing the live undistorted camera feed:
 
 ```bash
-python scale_calibration.py calibration.yaml [--output-dir .]
+python visualize_undistorted.py [--calibration calibration.yaml]
 ```
 
-This will create:
-- `calibration_R3840x2592at30fps.yaml` (reference, same as input)
-- `calibration_R3840x2160at30fps.yaml` (4K UHD)
-- `calibration_R3264x2448at30fps.yaml` (3MP)
-- `calibration_R1920x1080at60fps.yaml` (Full HD 60fps)
-
-Each file contains adjusted camera intrinsics (fx, fy, cx, cy) for that resolution mode.
-The distortion coefficients remain the same across all modes.
-
-The crop analysis is documented in `images_for_crop_analysis/` and analyzed with `analyze_crop_v3.py`.
-
-### 4. Visualize Undistorted Feed
-
-Test your calibration by viewing the live undistorted camera feed:
-
-```bash
-python visualize_undistorted.py [--resolution R1920x1080at60fps]
-```
-
-The script will:
-- Let you choose a resolution mode (or use --resolution to specify)
-- Load the corresponding calibration file
-- Show side-by-side view of original and undistorted feed
-- Press **'s'** to toggle between split view and full undistorted view
-- Press **'q'** to quit
-
-This helps verify that:
-- Straight lines appear straight after undistortion
-- The calibration quality is good (no excessive warping at edges)
-- The correct calibration file is being used for each resolution
+Without `--calibration` it uses the SDK's own `K` and `D`. Press **'s'** to
+toggle between split and full undistorted view,
+**'q'** to quit. Straight lines should look straight, edges included.
 
 Note: The undistorted view automatically crops to remove black borders (alpha=0), showing only the valid pixel region.
 
 ## Analysis Tools
 
-- **`acquire_crop.py`**: Capture images at different resolutions for crop analysis
-  ```bash
-  # GUI mode
-  python acquire_crop.py
-
-  # Headless mode (for Raspberry Pi/wireless)
-  python acquire_crop.py --headless
-  ```
-  Automatically cycles through all available resolutions and captures one image per resolution.
-
-- **`analyze_crop_v3.py`**: Analyze how much each resolution mode crops the image
-
-- **`compute_crop.py`**: Simple Charuco detection visualization
+- **`test_detection.py`**: Simple Charuco detection check on an image
