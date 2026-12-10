@@ -270,6 +270,27 @@ def test_tracking_sustained_loss_recenters_to_neutral() -> None:
     assert backend._tracking_target_rpy == (0.0, 0.0, 0.0)
 
 
+def test_tracking_sustained_loss_recenters_to_body_front() -> None:
+    """With the body turned, a sustained loss recenters to the body's front."""
+    backend = _make_backend()
+    backend._tracker = DummyTracker()  # type: ignore[assignment]
+    backend._tracking_enabled = True
+    backend._tracking_weight = 1.0
+    backend.target_body_yaw = 1.5
+    backend._tracking_target_rpy = (0.0, 0.0, 1.2)
+    backend._tracking_aim_rpy = (0.0, 0.0, 1.2)
+    backend._last_face_seen = time.monotonic() - (backend._tracking_lost_timeout + 1.0)
+
+    backend.step_head_tracking()
+    assert backend._tracking_target_rpy == (0.0, 0.0, 1.5)
+
+    for _ in range(200):
+        backend.step_head_tracking()
+
+    assert backend._tracking_weight == 0.0
+    assert backend._tracking_aim is None
+
+
 def test_tracking_sustained_loss_hands_head_back_to_client() -> None:
     """A completed recenter releases the head while keeping detection enabled."""
     backend = _make_backend()
