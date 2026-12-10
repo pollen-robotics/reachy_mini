@@ -85,7 +85,13 @@ You may have plugged the microphone cable upside down.
 ![mic_cable](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/black_fpc_cable.png)
 
 
-If your cable is plugged properly and you still have issues, it is likely that the FPC cable of the microphone is damaged. Please refer to the tutorial [How to change the FPC cable of the microphone of Reachy Mini?](./troubleshooting/change_mic_fpc_cable.md) to fix this issue.
+A recording that contains only loud noise, where no voice can be heard, can also come from a damaged microphone cable (for example, a visible scratch on it).
+
+To check the recording, run the audio test of the [Reachy Mini Testbench app](./troubleshooting/motors_diagnosis.md#reachy-mini-testbench-app).
+
+If your cable is plugged properly and you still have issues:
+- Reseat the cable on the head board side: open the connector clip (it latches upward), carefully remove the cable and insert it again, then close the clip.
+- If that does not help, it is likely that the FPC cable of the microphone is damaged. Please refer to the tutorial [How to change the FPC cable of the microphone of Reachy Mini?](./troubleshooting/change_mic_fpc_cable.md) to fix this issue.
 
 </details>
 
