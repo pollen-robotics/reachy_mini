@@ -503,6 +503,8 @@ class SetHeadTrackingCmd(BaseModel):
     type: Literal["set_head_tracking"] = "set_head_tracking"
     enabled: bool
     weight: float = Field(default=1.0, ge=0.0, le=1.0)
+    # Also follow voices from the mic array; False tracks faces only.
+    sound: bool = True
 
 
 class GetTrackedFaceCmd(BaseModel):

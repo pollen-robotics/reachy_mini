@@ -121,6 +121,31 @@ def test_set_head_tracking_command_toggles_tracking() -> None:
     }
 
 
+def test_set_head_tracking_command_switches_sound_off_and_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``sound`` reaches the running tracker, and the DoA poller starts from here."""
+    backend = _make_backend()
+    backend._media_server = SimpleNamespace(camera_specs=object())
+    tracker = DummyTracker()
+    backend._tracker = tracker
+    warmed: list[bool] = []
+    monkeypatch.setattr(backend, "latest_doa_reading", lambda: warmed.append(True))
+    server = CommandServer(backend)
+
+    server.process_command(
+        SetHeadTrackingCmd(enabled=True, sound=False), send_response=lambda r: None
+    )
+    assert tracker.sound is False
+    assert warmed == []
+
+    server.process_command(
+        SetHeadTrackingCmd(enabled=True), send_response=lambda r: None
+    )
+    assert tracker.sound is True
+    assert warmed == [True]
+
+
 def test_get_tracked_face_command_returns_latest_face() -> None:
     """The query command returns the latest normalized face telemetry."""
     backend = _make_backend()

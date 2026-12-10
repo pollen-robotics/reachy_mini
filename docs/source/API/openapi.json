@@ -3365,6 +3365,12 @@
             "minimum": 0.0,
             "title": "Weight",
             "default": 1.0
+          },
+          "sound": {
+            "type": "boolean",
+            "title": "Sound",
+            "description": "Also follow voices from the mic array; false tracks faces only.",
+            "default": true
           }
         },
         "type": "object",

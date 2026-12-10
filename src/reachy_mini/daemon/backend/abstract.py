@@ -570,8 +570,11 @@ class Backend:
         self._speech_offsets = offsets
         self.ik_required = True
 
-    def enable_head_tracking(self, weight: float = 1.0) -> bool:
-        """Enable head tracking; ``weight`` 0 pauses the worker without stopping it."""
+    def enable_head_tracking(self, weight: float = 1.0, sound: bool = True) -> bool:
+        """Enable head tracking; ``weight`` 0 pauses the worker without stopping it.
+
+        ``sound`` also follows voices from the mic array; False tracks faces only.
+        """
         with self._tracking_lock:
             self._tracking_requested_weight = min(max(float(weight), 0.0), 1.0)
             if self._media_server is None:
@@ -583,9 +586,11 @@ class Backend:
                         self._media_server.pop_camera_frame_timestamp,
                         self.latest_doa_reading,
                     )
-                # Start the DoA poller from here: spawned by the nice-19
-                # detector thread, it would inherit its priority.
-                self.latest_doa_reading()
+                self._tracker.sound = sound
+                if sound:
+                    # Start the DoA poller from here: spawned by the nice-19
+                    # detector thread, it would inherit its priority.
+                    self.latest_doa_reading()
                 self._tracker.start(self._media_server.camera_specs)
                 self._tracker.set_active(True)
             else:

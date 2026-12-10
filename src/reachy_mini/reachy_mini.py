@@ -271,18 +271,27 @@ class ReachyMini:
         self.client.send_command(SetWobblingCmd(enabled=False))
         self.logger.info("Head wobbling disabled")
 
-    def start_head_tracking(self, weight: float = 1.0) -> None:
-        """Enable daemon-side visual head tracking.
+    def start_head_tracking(self, weight: float = 1.0, sound: bool = True) -> None:
+        """Enable daemon-side head tracking.
+
+        Call it again while tracking runs to change ``weight`` or ``sound``.
 
         Args:
             weight: Blend factor in ``[0, 1]``. ``1`` lets tracking fully own the
                 head orientation; intermediate values let app motion show through
                 while biasing toward the face; ``0`` pauses detection (freeing the
                 head and CPU) without tearing the tracker down, for cheap on/off.
+            sound: Also follow voices from the mic array: turn to a voice when no
+                face is seen, and to someone talking aside while a face stays
+                silent. ``False`` tracks faces only (e.g. in a noisy room).
 
         """
-        self.client.send_command(SetHeadTrackingCmd(enabled=True, weight=weight))
-        self.logger.debug("Head tracking enabled (weight=%.1f)", weight)
+        self.client.send_command(
+            SetHeadTrackingCmd(enabled=True, weight=weight, sound=sound)
+        )
+        self.logger.debug(
+            "Head tracking enabled (weight=%.1f, sound=%s)", weight, sound
+        )
 
     def stop_head_tracking(self) -> None:
         """Disable daemon-side visual head tracking."""
