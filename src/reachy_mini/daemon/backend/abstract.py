@@ -576,6 +576,11 @@ class Backend:
         ``sound`` also follows voices from the mic array; False tracks faces only.
         """
         with self._tracking_lock:
+            resuming = (
+                self._tracking_enabled
+                and self._tracker is not None
+                and self._tracking_requested_weight <= 0.0
+            )
             self._tracking_requested_weight = min(max(float(weight), 0.0), 1.0)
             if self._media_server is None:
                 self.logger.warning("Cannot enable head tracking: no camera available")
@@ -593,6 +598,19 @@ class Backend:
                     self.latest_doa_reading()
                 self._tracker.start(self._media_server.camera_specs)
                 self._tracker.set_active(True)
+                if resuming and self._tracking_requested_weight > 0.0:
+                    # Hold the head where the pause left it until the detector
+                    # finds the face again, rather than following the client
+                    # pose meanwhile (a jerk toward it and back).
+                    held = self._pose_rpy(self.get_current_head_pose())
+                    self._tracking_aim_rpy = held
+                    self._tracking_target_rpy = held
+                    self._tracking_aim = create_head_pose(
+                        roll=held[0], pitch=held[1], yaw=held[2], degrees=False
+                    )
+                    self._tracking_weight = self._tracking_requested_weight
+                    self._last_face_seen = time.monotonic()
+                    self.ik_required = True
             else:
                 if self._tracker is not None:
                     self._tracker.set_active(False)

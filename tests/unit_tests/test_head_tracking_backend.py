@@ -368,6 +368,26 @@ def test_enable_head_tracking_weight_zero_pauses_without_stopping() -> None:
     assert tracker.stopped is False
 
 
+def test_resuming_holds_the_head_until_the_face_is_found_again() -> None:
+    """Resume after a pause keeps the head where it is, not on the client pose."""
+    backend = _make_backend()
+    backend._media_server = SimpleNamespace(camera_specs=object())
+    backend._tracker = DummyTracker()
+    backend.enable_head_tracking(weight=1.0)
+    backend.enable_head_tracking(weight=0.0)
+    turned = R.from_euler("z", -1.0).as_matrix()
+    backend.current_head_pose = np.eye(4, dtype=np.float64)
+    backend.current_head_pose[:3, :3] = turned
+    backend.target_head_pose = np.eye(4, dtype=np.float64)  # the client: centered
+
+    backend.enable_head_tracking(weight=1.0)
+    backend.step_head_tracking()
+
+    assert backend._tracking_weight == 1.0
+    assert backend._tracking_aim is not None
+    np.testing.assert_allclose(backend._tracking_aim[:3, :3], turned, atol=1e-9)
+
+
 def test_tracking_aim_pitches_down_by_the_trim() -> None:
     """A detector target looking straight ahead becomes a 15 degree look-down."""
     backend = _make_backend()
