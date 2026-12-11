@@ -1,0 +1,2 @@
+INFO     logs_job_ede64168-8166-4920-ab40-d878dedee3c0:test_bg_job_register.py:42 working
+INFO     logs_job_ede64168-8166-4920-ab40-d878dedee3c0:bg_job_register.py:102 Job 'test' completed successfully
