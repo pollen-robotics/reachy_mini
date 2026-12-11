@@ -223,7 +223,7 @@ Please check that the switch is on the "debug" and not on "download" position. S
 
 If this switch is in the right position and you still can't see the AP, look at the board in the head: are any of its LEDs lit?
 
-- **No LED lit:** the head board gets no power. Check the power cable running from the base up to the head: it can come loose in the base if the cables are routed too tightly. Reseat it.
+- **No LED lit:** the head board gets no power. Check the power cable running from the base up to the head: it may have been left unplugged during assembly, or it can come loose in the base if the cables are routed too tightly. On a robot you just assembled, check this first: make sure the cable is plugged in at both ends, then reseat it.
 - **An LED is lit:** the board is powered, but the Raspberry Pi doesn't boot. You may need to re-flash the Raspberry Pi's iso, following the [reflash the RPI Iso tutorial](./platforms/reachy_mini/reflash_the_rpi_ISO.md).
 
 </details>
