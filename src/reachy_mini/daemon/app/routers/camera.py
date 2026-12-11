@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
 from reachy_mini.media.camera_constants import get_camera_specs_by_name
+from reachy_mini.media.camera_utils import default_crop
 
 from ...daemon import Daemon
 from ..dependencies import get_daemon
@@ -23,17 +24,25 @@ class ResolutionInfo(BaseModel):
     width: int
     height: int
     fps: int
+    # Deprecated, always ignored: per-mode geometry is ``crop``.
     crop_factor: float
 
 
 class CameraSpecsResponse(BaseModel):
-    """Full camera specifications as detected by the daemon."""
+    """Full camera specifications as detected by the daemon.
+
+    ``K`` and ``D`` are in ``calibration_size`` pixels; the default stream
+    shows the ``crop`` (x, y, w, h) region of that frame, so its matrix is
+    ``fx * w_stream / w``, ``cx = (cx - x) * w_stream / w`` (same for y).
+    """
 
     name: str
     available_resolutions: list[ResolutionInfo]
     default_resolution: ResolutionInfo
     K: list[list[float]]
     D: list[float]
+    calibration_size: list[int]
+    crop: list[int]
 
 
 def _resolution_info(res) -> ResolutionInfo:  # type: ignore[no-untyped-def]
@@ -59,6 +68,7 @@ async def get_camera_specs(
     that the daemon detected at startup.
     """
     specs = get_camera_specs_by_name(daemon.status().camera_specs_name)
+    cal_w, cal_h = specs.calibration_size or specs.default_resolution.value[:2]
     return CameraSpecsResponse(
         name=specs.name,
         available_resolutions=[
@@ -67,4 +77,6 @@ async def get_camera_specs(
         default_resolution=_resolution_info(specs.default_resolution),
         K=specs.K.tolist(),
         D=specs.D.tolist(),
+        calibration_size=[cal_w, cal_h],
+        crop=list(default_crop(specs)),
     )

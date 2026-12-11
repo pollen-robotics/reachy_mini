@@ -1,28 +1,32 @@
 #!/usr/bin/env python3
-"""Acquire calibration images using the camera at maximum resolution.
+"""Acquire calibration images from the daemon's camera stream.
+
+The daemon captures one mode only (Lite 1080p, Wireless 720p), so this
+calibrates exactly what SDK clients receive. To calibrate the whole sensor
+field instead (as the Wireless specs are), see the README.
 
 This script:
-1. Sets camera to maximum resolution
-2. Captures images when user presses Enter
-3. Saves images to ./images/ directory
+1. Captures images when user presses Enter
+2. Saves images and capture.yaml (stream size, sensor crop) to ./images/
 """
 
 import argparse
 import os
 import time
-from typing import Any, Optional
+from typing import Any
 
 import cv2
 import numpy.typing as npt
+import yaml
 
 from reachy_mini import ReachyMini
-from reachy_mini.media.camera_constants import CameraResolution
+from reachy_mini.media.camera_utils import default_crop
 
 
 def main() -> None:
-    """Acquire calibration images at maximum resolution."""
+    """Acquire calibration images from the default camera stream."""
     parser = argparse.ArgumentParser(
-        description="Acquire calibration images at maximum resolution"
+        description="Acquire calibration images from the daemon's camera stream"
     )
     parser.add_argument(
         "--headless",
@@ -62,32 +66,22 @@ def main() -> None:
             print("ERROR: Could not access camera")
             return
 
-        available_resolutions = (
-            reachy_mini.media.camera.camera_specs.available_resolutions
-        )
-
-        # Find maximum resolution
-        max_resolution: Optional[CameraResolution] = None
-        max_resolution_value = 0
-        for resolution_enum in available_resolutions:
-            res = resolution_enum.value[:2]
-
-            if res[0] * res[1] > max_resolution_value:
-                max_resolution_value = res[0] * res[1]
-                max_resolution = resolution_enum
-
-        if max_resolution is None:
-            print("ERROR: No resolution found")
-            return
-
-        res_value = max_resolution.value
-        print(f"Using maximum resolution: {max_resolution.name}")
-        print(f"  {res_value[0]}x{res_value[1]} @ {res_value[2]}fps\n")
-
-        if reachy_mini.media.camera is not None:
-            reachy_mini.media.camera.close()
-            reachy_mini.media.camera.set_resolution(max_resolution)
-            reachy_mini.media.camera.open()
+        camera = reachy_mini.media.camera
+        specs = camera.camera_specs
+        crop = default_crop(specs)
+        width, height = camera.resolution
+        print(f"Camera '{specs.name}': {width}x{height}, sensor crop {crop}\n")
+        cal_size = specs.calibration_size or (width, height)
+        with open(os.path.join(save_path, "capture.yaml"), "w") as f:
+            yaml.dump(
+                {
+                    "camera": specs.name,
+                    "stream_size": [width, height],
+                    "crop": list(crop),
+                    "calibration_size": list(cal_size),
+                },
+                f,
+            )
 
         time.sleep(2)
 

@@ -22,7 +22,8 @@ Platform audio sources / sinks are discovered at runtime:
 * **macOS**: ``osxaudiosrc`` / ``osxaudiosink``
 * **Fallback**: ``autoaudiosrc`` / ``autoaudiosink``
 
-The "Reachy Mini Audio" card is located by name via ``Gst.DeviceMonitor``.
+The "Reachy Mini Audio" card is located by name via GStreamer device
+discovery (see :func:`~reachy_mini.media.device_detection.get_audio_device`).
 If no matching card is found the platform default is used instead.
 
 Note:
@@ -68,6 +69,7 @@ from reachy_mini.media.audio_base import (
 )
 from reachy_mini.media.audio_utils import has_reachymini_asoundrc
 from reachy_mini.media.device_detection import get_audio_device
+from reachy_mini.media.gstreamer_utils import SoundPlaybin
 from reachy_mini.motion.head_wobbler import HeadWobbler, SpeechOffsets
 from reachy_mini.utils.constants import ASSETS_ROOT_PATH
 
@@ -90,8 +92,8 @@ class GStreamerAudio(AudioBase):
 
     Extends ``AudioBase`` with a GStreamer-specific helper:
 
-    - ``clear_player()``: flush the playback appsrc immediately via GStreamer
-      flush events, dropping any queued audio.
+    - ``clear_player()``: flush the playback path (appsrc branch and mixer
+      output) via GStreamer flush events, dropping any queued audio.
 
     (``clear_output_buffer()`` is deprecated and does nothing; use
     ``clear_player()`` instead.)
@@ -129,7 +131,7 @@ class GStreamerAudio(AudioBase):
         self._bus = self._pipeline.get_bus()
         self._bus.add_watch(GLib.PRIORITY_DEFAULT, self._on_bus_message, self._pipeline)
 
-        self._playbin: Optional[Gst.Element] = None
+        self._sound = SoundPlaybin(self.logger, on_end=self._on_sound_end)
         self._init_pipeline_playback(self._pipeline)
 
     def _init_pipeline_record(self, pipeline: Gst.Pipeline) -> None:
@@ -292,12 +294,14 @@ class GStreamerAudio(AudioBase):
         buffer's PTS on the pipeline clock — audio is playing NOW.
         """
         sample = appsink.pull_sample()
-        if sample is None or self._head_wobbler is None:
+        # Read once: disable_wobbling() may clear the field meanwhile.
+        wobbler = self._head_wobbler
+        if sample is None or wobbler is None:
             return Gst.FlowReturn.OK
         buf = sample.get_buffer()
         data = buf.extract_dup(0, buf.get_size())
         pcm = np.frombuffer(data, dtype=np.float32)
-        self._head_wobbler.feed(pcm, time.monotonic_ns())
+        wobbler.feed(pcm, time.monotonic_ns())
         return Gst.FlowReturn.OK
 
     def _build_audiosink_tee_bin(self) -> Gst.Bin:
@@ -375,6 +379,7 @@ class GStreamerAudio(AudioBase):
         self._appsrc.set_property("caps", caps)
 
         mixer = Gst.ElementFactory.make("audiomixer")
+        self._mixer = mixer
         appsrc_queue = Gst.ElementFactory.make("queue")
 
         silence = Gst.ElementFactory.make("audiotestsrc")
@@ -383,13 +388,7 @@ class GStreamerAudio(AudioBase):
         # Pin silence caps to the appsrc format so audiomixer sees matching
         # inputs (it can't aggregate F32LE@N and S16@44100 together).
         silence_caps = Gst.ElementFactory.make("capsfilter")
-        silence_caps.set_property(
-            "caps",
-            Gst.Caps.from_string(
-                f"audio/x-raw,format=F32LE,channels={self.CHANNELS},"
-                f"rate={self.SAMPLE_RATE},layout=interleaved"
-            ),
-        )
+        silence_caps.set_property("caps", caps)
         silence_queue = Gst.ElementFactory.make("queue")
 
         tee = Gst.ElementFactory.make("tee")
@@ -430,6 +429,12 @@ class GStreamerAudio(AudioBase):
         silence_caps.link(silence_queue)
         silence_queue.link(mixer)
 
+        # Pin output to the input format: mixer-side conversion segfaults on GStreamer 1.28 (#1525).
+        mixer_caps = Gst.ElementFactory.make("capsfilter")
+        mixer_caps.set_property("caps", caps)
+        pipeline.add(mixer_caps)
+        mixer.link(mixer_caps)
+
         if self._webrtcechoprobe is not None:
             # webrtcechoprobe requires S16LE at 8/16/32/48 kHz.
             ac_probe = Gst.ElementFactory.make("audioconvert")
@@ -444,13 +449,13 @@ class GStreamerAudio(AudioBase):
             )
             for el in (ac_probe, ar_probe, cf_probe, self._webrtcechoprobe):
                 pipeline.add(el)
-            mixer.link(ac_probe)
+            mixer_caps.link(ac_probe)
             ac_probe.link(ar_probe)
             ar_probe.link(cf_probe)
             cf_probe.link(self._webrtcechoprobe)
             self._webrtcechoprobe.link(tee)
         else:
-            mixer.link(tee)
+            mixer_caps.link(tee)
 
         tee.link(queue_speaker)
         queue_speaker.link(ac_speaker)
@@ -468,8 +473,9 @@ class GStreamerAudio(AudioBase):
     def _on_bus_message(
         self, bus: Gst.Bus, msg: Gst.Message, pipeline: Gst.Pipeline
     ) -> bool:
-        if msg.type == Gst.MessageType.EOS and self._head_wobbler is not None:
-            self._head_wobbler.stop()
+        wobbler = self._head_wobbler
+        if msg.type == Gst.MessageType.EOS and wobbler is not None:
+            wobbler.stop()
         return super()._on_bus_message(bus, msg, pipeline)
 
     def _dump_latency(self) -> None:
@@ -487,31 +493,43 @@ class GStreamerAudio(AudioBase):
 
     def start_playing(self) -> None:
         """Start the playback pipeline so ``push_audio_sample`` can feed data."""
-        if self._head_wobbler is not None:
-            self._head_wobbler.start()
+        wobbler = self._head_wobbler
+        if wobbler is not None:
+            wobbler.start()
         self._appsrc_pts = -1
         self._pipeline.set_state(Gst.State.PLAYING)
         GLib.timeout_add_seconds(5, self._dump_latency)
 
     def stop_playing(self) -> None:
         """Stop the playback pipeline."""
-        if self._head_wobbler is not None:
-            self._head_wobbler.stop()
+        wobbler = self._head_wobbler
+        if wobbler is not None:
+            wobbler.stop()
         self._appsrc_pts = -1
         self._pipeline.set_state(Gst.State.NULL)
-        if self._playbin is not None:
-            self._playbin.set_state(Gst.State.NULL)
-            self._playbin = None
+        self._sound.stop()
 
     def clear_player(self) -> None:
-        """Flush the player's appsrc to drop any queued audio immediately."""
-        if self._head_wobbler is not None:
-            self._head_wobbler.reset()
+        """Drop all queued playback audio immediately (barge-in)."""
+        wobbler = self._head_wobbler
+        if wobbler is not None:
+            wobbler.reset()
         if self._appsrc is not None:
             self._appsrc_pts = -1
+            # Paused so the mixer can't push into the flush: FLUSHING would
+            # stop its output task for good.
             self._pipeline.set_state(Gst.State.PAUSED)
             self._appsrc.send_event(Gst.Event.new_flush_start())
-            self._appsrc.send_event(Gst.Event.new_flush_stop(reset_time=True))
+            self._appsrc.send_event(Gst.Event.new_flush_stop(reset_time=False))
+            # audiomixer doesn't forward a single-pad flush: flush its output
+            # too, then resend the segment the flush cleared downstream.
+            mixer_src = self._mixer.get_static_pad("src")
+            segment = mixer_src.get_sticky_event(Gst.EventType.SEGMENT, 0)
+            mixer_src.push_event(Gst.Event.new_flush_start())
+            mixer_src.push_event(Gst.Event.new_flush_stop(reset_time=False))
+            if segment is not None:
+                # A copy: GStreamer 1.24 skips re-pushing the same event object.
+                mixer_src.push_event(Gst.Event.new_segment(segment.parse_segment()))
             self._pipeline.set_state(Gst.State.PLAYING)
             self.logger.info("Cleared player queue")
         else:
@@ -543,9 +561,6 @@ class GStreamerAudio(AudioBase):
         else:
             file_path = sound_file
 
-        if self._playbin is not None:
-            self._playbin.set_state(Gst.State.NULL)
-
         playbin = Gst.ElementFactory.make("playbin", "player")
         if not playbin:
             self.logger.error("Failed to create playbin element")
@@ -564,12 +579,17 @@ class GStreamerAudio(AudioBase):
         playbin.set_property("uri", uri)
 
         playbin.set_property("audio-sink", self._build_audiosink_tee_bin())
-        if self._head_wobbler is not None:
-            self._head_wobbler.reset()
-            self._head_wobbler.start()
+        wobbler = self._head_wobbler
+        if wobbler is not None:
+            wobbler.reset()
+            wobbler.start()
 
-        self._playbin = playbin
-        playbin.set_state(Gst.State.PLAYING)
+        self._sound.play(playbin)
+
+    def _on_sound_end(self) -> None:
+        wobbler = self._head_wobbler
+        if wobbler is not None:
+            wobbler.stop()
 
     def upload_sound(self, sound_file: str) -> str:
         """No-op for the local backend — the file is already accessible.
@@ -616,22 +636,26 @@ class GStreamerAudio(AudioBase):
                 yaw_rad)`` for each movement hop.
 
         """
-        if self._head_wobbler is not None:
-            self._head_wobbler.stop()
-        self._head_wobbler = HeadWobbler(callback, sample_rate=self.SAMPLE_RATE)
+        old, self._head_wobbler = (
+            self._head_wobbler,
+            HeadWobbler(callback, sample_rate=self.SAMPLE_RATE),
+        )
+        if old is not None:
+            old.close()
         self.logger.info("Head wobbler enabled")
 
     def disable_wobbling(self) -> None:
         """Disable head wobbling."""
-        if self._head_wobbler is not None:
-            self._head_wobbler.stop()
-            self._head_wobbler = None
+        old, self._head_wobbler = self._head_wobbler, None
+        if old is not None:
+            old.close()
             self.logger.info("Head wobbler disabled")
 
     def cleanup(self) -> None:
         """Release all resources (pipelines, USB devices)."""
-        if self._head_wobbler is not None:
-            self._head_wobbler.stop()
+        wobbler = self._head_wobbler
+        if wobbler is not None:
+            wobbler.stop()
         self._doa.close()
 
     def __del__(self) -> None:

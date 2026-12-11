@@ -23,7 +23,7 @@ from reachy_mini.media.camera_constants import (
     CameraSpecs,
     MujocoCameraSpecs,
 )
-from reachy_mini.media.camera_utils import scale_intrinsics
+from reachy_mini.media.camera_utils import intrinsics_for_resolution
 from reachy_mini.media.gstreamer_utils import get_sample
 
 try:
@@ -135,16 +135,8 @@ class CameraBase(ABC):
                 f"Available resolutions are: {self.camera_specs.available_resolutions}"
             )
 
-        # Rescale intrinsic matrix
-        original_K = self.camera_specs.K
-        original_size: tuple[int, int] = (
-            CameraResolution.R3840x2592at30fps.value[0],
-            CameraResolution.R3840x2592at30fps.value[1],
-        )
-        target_size: tuple[int, int] = (resolution.value[0], resolution.value[1])
-        crop_scale = resolution.value[3]
-        self.resized_K = scale_intrinsics(
-            original_K, original_size, target_size, crop_scale
+        self.resized_K = intrinsics_for_resolution(
+            self.camera_specs, (resolution.value[0], resolution.value[1])
         )
 
         self._apply_resolution(resolution)
@@ -203,20 +195,25 @@ class CameraBase(ABC):
         pipeline = Gst.Pipeline.new("jpeg_encoder")
         appsrc = Gst.ElementFactory.make("appsrc")
         videoconvert = Gst.ElementFactory.make("videoconvert")
+        capsfilter = Gst.ElementFactory.make("capsfilter")
         jpegenc = Gst.ElementFactory.make("jpegenc")
         appsink = Gst.ElementFactory.make("appsink")
-        if not all([appsrc, videoconvert, jpegenc, appsink]):
+        if not all([appsrc, videoconvert, capsfilter, jpegenc, appsink]):
             raise RuntimeError("Failed to create JPEG encoder elements")
-        for element in (appsrc, videoconvert, jpegenc, appsink):
+        for element in (appsrc, videoconvert, capsfilter, jpegenc, appsink):
             pipeline.add(element)
         appsrc.link(videoconvert)
-        videoconvert.link(jpegenc)
+        videoconvert.link(capsfilter)
+        capsfilter.link(jpegenc)
         jpegenc.link(appsink)
         appsrc.set_property(
             "caps",
             Gst.Caps.from_string(
                 f"video/x-raw,format=BGR,width={width},height={height},framerate=1/1"
             ),
+        )
+        capsfilter.set_property(
+            "caps", Gst.Caps.from_string("video/x-raw,format=I420")
         )
         appsink.set_property("sync", False)
         pipeline.set_state(Gst.State.PAUSED)

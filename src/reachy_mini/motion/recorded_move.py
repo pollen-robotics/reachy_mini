@@ -21,7 +21,7 @@ SOUND_EXTENSIONS = (".wav", ".mp3", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".
 
 # Canonical emotions library: motion + optional sidecar sound per move. This is
 # the default source for named-move playback (WebRTC `play_recorded_move` cmd).
-# Pre-downloaded on the robot at daemon startup.
+# Refreshed at daemon startup when already cached (see refresh_cached_default_datasets).
 DEFAULT_EMOTIONS_DATASET = "pollen-robotics/reachy-mini-emotions-library"
 
 # Default datasets to preload at daemon startup. Deliberately restricted to the
@@ -35,22 +35,23 @@ DEFAULT_DATASETS = [
 ]
 
 
-def preload_dataset(dataset_name: str) -> str | None:
-    """Pre-download a HuggingFace dataset to local cache.
+def dataset_token(dataset_name: str) -> str | bool | None:
+    """Return the credentials a dataset needs, sending none for public defaults."""
+    if dataset_name in DEFAULT_DATASETS:
+        return False
+    # Lazy: apps import this module and must not pull in aiohttp.
+    from reachy_mini.apps.sources.hf_auth import get_hf_token
 
-    This function downloads the dataset with network access, so it should be
-    called during daemon startup (not during playback) to avoid blocking.
+    return get_hf_token() or False
 
-    Args:
-        dataset_name: The HuggingFace dataset name (e.g., "pollen-robotics/reachy-mini-emotions-library")
 
-    Returns:
-        The local path to the cached dataset, or None if download failed.
-
-    """
+def preload_dataset(dataset_name: str, token: str | bool | None = None) -> str | None:
+    """Download a dataset into the local cache and return its path."""
     try:
         logger.info(f"Pre-downloading dataset: {dataset_name}")
-        local_path: str = snapshot_download(dataset_name, repo_type="dataset")
+        local_path: str = snapshot_download(
+            dataset_name, repo_type="dataset", token=token
+        )
         logger.info(f"Dataset {dataset_name} cached at: {local_path}")
         return local_path
     except Exception as e:
@@ -58,19 +59,30 @@ def preload_dataset(dataset_name: str) -> str | None:
         return None
 
 
-def preload_default_datasets() -> dict[str, str | None]:
-    """Pre-download all default recorded move datasets.
+def preload_default_datasets(
+    token: str | bool | None = None,
+) -> dict[str, str | None]:
+    """Download the default recorded-move datasets into the local cache."""
+    results = {}
+    for dataset in DEFAULT_DATASETS:
+        results[dataset] = preload_dataset(dataset, token=token)
+    return results
 
-    Should be called during daemon startup to ensure datasets are cached
-    before any playback requests.
 
-    Returns:
-        A dict mapping dataset names to their local paths (or None if failed).
+def refresh_cached_default_datasets() -> dict[str, str | None]:
+    """Update the default datasets already cached to their latest revision.
 
+    Playback reads the cache only (`RecordedMoves`), so without this a cached
+    copy never changes. Datasets not cached yet are left alone: downloading
+    them at startup stays opt-in (`--preload-datasets`).
     """
     results = {}
     for dataset in DEFAULT_DATASETS:
-        results[dataset] = preload_dataset(dataset)
+        try:
+            snapshot_download(dataset, repo_type="dataset", local_files_only=True)
+        except LocalEntryNotFoundError:
+            continue
+        results[dataset] = preload_dataset(dataset, token=False)
     return results
 
 
@@ -138,8 +150,13 @@ class RecordedMove(Move):
         else:
             alpha = (t - t_prev) / (t_next - t_prev)
 
-        head_prev = np.array(self.trajectory[idx_prev]["head"], dtype=np.float64)
-        head_next = np.array(self.trajectory[idx_next]["head"], dtype=np.float64)
+        # Nested 4x4 or the flat row-major 16 that state/set_target use.
+        head_prev = np.array(
+            self.trajectory[idx_prev]["head"], dtype=np.float64
+        ).reshape(4, 4)
+        head_next = np.array(
+            self.trajectory[idx_next]["head"], dtype=np.float64
+        ).reshape(4, 4)
         antennas_prev: List[float] = self.trajectory[idx_prev]["antennas"]  # type: ignore[assignment]
         antennas_next: List[float] = self.trajectory[idx_next]["antennas"]  # type: ignore[assignment]
         body_yaw_prev: float = self.trajectory[idx_prev].get("body_yaw", 0.0)  # type: ignore[assignment]
@@ -173,7 +190,7 @@ class RecordedMoves:
     If not cached, falls back to network download (which may cause delays).
     """
 
-    def __init__(self, hf_dataset_name: str):
+    def __init__(self, hf_dataset_name: str, token: str | bool | None = None) -> None:
         """Initialize RecordedMoves."""
         self.hf_dataset_name = hf_dataset_name
         # Try local cache first (instant, no network)
@@ -182,6 +199,7 @@ class RecordedMoves:
                 self.hf_dataset_name,
                 repo_type="dataset",
                 local_files_only=True,
+                token=token,
             )
         except LocalEntryNotFoundError:
             # Fallback: download from network (slow, but ensures it works)
@@ -192,6 +210,7 @@ class RecordedMoves:
             self.local_path = snapshot_download(
                 self.hf_dataset_name,
                 repo_type="dataset",
+                token=token,
             )
         self.moves: Dict[str, Any] = {}
         self.sounds: Dict[str, Optional[Path]] = {}

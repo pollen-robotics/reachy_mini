@@ -14,15 +14,18 @@ from importlib.metadata import PackageNotFoundError, version
 from threading import Event, Thread
 from typing import TYPE_CHECKING, Any, Optional
 
+from reachy_mini.apps.sources import hf_auth
+from reachy_mini.daemon.commands import CommandServer
 from reachy_mini.daemon.robot_app_lock import RobotAppLock
-from reachy_mini.daemon.utils import (
+from reachy_mini.daemon.ws_server import WSServer
+from reachy_mini.io.jsonrpc import JsonRpcError, make_error, parse_request
+from reachy_mini.io.protocol import DaemonState, DaemonStatus, MotorControlMode
+from reachy_mini.tools.reflash_motors import reflash_motors_if_needed
+from reachy_mini.utils.daemon import (
     SimulationMode,
     find_serial_port,
     get_ip_address,
 )
-from reachy_mini.io.protocol import DaemonState, DaemonStatus, MotorControlMode
-from reachy_mini.io.ws_server import WSServer
-from reachy_mini.tools.reflash_motors import reflash_motors_if_needed
 
 from .backend.mockup_sim import MockupSimBackend
 from .backend.mujoco import MujocoBackend
@@ -31,7 +34,7 @@ from .jsonrpc_relay import JsonRpcRelay
 
 if TYPE_CHECKING:
     from reachy_mini.apps.manager import AppManager
-    from reachy_mini.daemon.backend.abstract import Backend
+    from reachy_mini.nfc import NfcReader
 
 # Central signaling relay for WebRTC (optional)
 _central_relay_task: Optional[asyncio.Task[Any]] = None
@@ -64,6 +67,7 @@ class Daemon:
         self.no_media = no_media
 
         self.backend: "RobotBackend | MujocoBackend | MockupSimBackend | None" = None
+        self.commands: CommandServer | None = None
         # Get package version
         try:
             package_version = version("reachy_mini")
@@ -95,7 +99,17 @@ class Daemon:
         # Set by the daemon FastAPI factory so `Daemon.start` can wire the
         # JSON-RPC app relay (apps.* + conversation.* over the DataChannel).
         self.app_manager: "AppManager | None" = None
+        # Set by the same factory, for the relay's nfc.* methods.
+        self.nfc_reader: "NfcReader | None" = None
         self._jsonrpc_relay: "JsonRpcRelay | None" = None
+        # Loop the JSON-RPC relay runs on, set by the FastAPI factory because
+        # `start()` may itself run on a throwaway one (see `set_rpc_loop`).
+        self._jsonrpc_loop: "asyncio.AbstractEventLoop | None" = None
+        # Antenna watcher of the startup app; re-armed live by REST and JSON-RPC.
+        self.startup_app_watcher_task: "asyncio.Task[None] | None" = None
+        # Serializes those re-arms: two overlapping ones would both cancel the
+        # old watcher and both start a new one, leaking one that still fires.
+        self.startup_app_lock = asyncio.Lock()
 
         # Single source of truth for which managed app (local Python app or
         # remote WebRTC client) currently holds the robot's app slot. Shared
@@ -115,6 +129,7 @@ class Daemon:
             try:
                 self._media_server = GstMediaServer(log_level, sim_mode=sim_mode)
                 self._status.camera_specs_name = self._media_server.camera_specs.name
+                self._media_server.set_gave_up_handler(self._on_media_gave_up)
             except Exception as e:
                 self.logger.error(f"Failed to initialize media server: {e}")
                 self._media_server = None
@@ -136,6 +151,11 @@ class Daemon:
         """Whether media hardware has been released for direct access."""
         return self._media_released
 
+    @property
+    def media_available(self) -> bool:
+        """Whether the media pipeline is up: not released, nor stopped on a failure."""
+        return self._media_server is not None and not self._media_down()
+
     async def release_media(self) -> None:
         """Release camera and audio hardware so clients can access them directly.
 
@@ -146,46 +166,128 @@ class Daemon:
             return
 
         self.logger.info("Releasing media hardware for direct access...")
-        self._media_server.stop()
+        # Relay first: it ends its sessions on central while they still exist.
         await self._stop_central_signaling_relay()
+        self._media_server.stop()
         self._media_released = True
         self._status.media_released = True
         self.logger.info("Media hardware released.")
 
+    def _on_media_gave_up(self) -> None:
+        """Stop the relay: it would loop on the stopped pipeline's signalling server.
+
+        Called on the GLib thread; the relay stops on a thread of its own.
+        """
+        Thread(
+            target=lambda: asyncio.run(self._stop_central_signaling_relay()),
+            daemon=True,
+            name="media-gave-up-relay-stop",
+        ).start()
+
+    def _media_down(self) -> bool:
+        """Whether media is released, or its pipeline is not running.
+
+        The pipeline stops by itself when it fails to start (e.g. the camera is
+        held by another process) or keeps failing after errors.
+        """
+        return self._media_released or (
+            self._media_server is not None and not self._media_server.is_running
+        )
+
     async def acquire_media(self) -> None:
         """Re-acquire camera and audio hardware after a release.
 
-        Restarts the GstMediaServer pipeline and central signalling relay.
-        Idempotent: no-op if not currently released or no media server.
+        Restarts the GstMediaServer pipeline and central signalling relay, also
+        when the pipeline is down without a release (see `_media_down`).
+        Idempotent: no-op if media is up or there is no media server.
+
+        Raises:
+            RuntimeError: the pipeline did not start; media stays down.
+
         """
-        if not self._media_released or self._media_server is None:
+        if self._media_server is None or not self._media_down():
             return
 
         self.logger.info("Re-acquiring media hardware...")
-        self._media_server.start()
+        # Off the event loop: start() may wait up to PIPELINE_START_TIMEOUT_S.
+        if not await asyncio.to_thread(self._media_server.start):
+            # Its local signalling server is down too: don't leave the relay
+            # looping on it.
+            await self._stop_central_signaling_relay()
+            raise RuntimeError("Media pipeline failed to start")
         await self._start_central_signaling_relay()
         self._media_released = False
         self._status.media_released = False
         self.logger.info("Media hardware re-acquired.")
 
+    def set_rpc_loop(self, loop: "asyncio.AbstractEventLoop") -> None:
+        """Record the loop the JSON-RPC app relay must run on.
+
+        It has to outlive `start()`. Starting the daemon over HTTP runs it as a
+        background job, and those get a throwaway loop (`asyncio.run` in a
+        thread) that closes the moment the job finishes; a relay scheduled onto
+        it never answers again, so every `rpcCall` from a client times out until
+        the process restarts. The app's own loop lives as long as the process,
+        so the FastAPI factory hands it over here.
+        """
+        self._jsonrpc_loop = loop
+
+    async def start_central_relay_if_running(self) -> None:
+        """Start the relay after a login, but only while RUNNING with media acquired.
+
+        Elsewhere the local signalling server is down and the relay would loop
+        on connection errors; start()/acquire_media() start it themselves.
+        """
+        if self._status.state != DaemonState.RUNNING or self._media_down():
+            self.logger.info("Daemon not running, relay starts with it")
+            return
+        await self._start_central_signaling_relay()
+
     def _setup_jsonrpc_relay(
-        self, backend: "Backend", app_manager: "AppManager"
+        self, commands: CommandServer, app_manager: "AppManager"
     ) -> None:
-        """Create the JSON-RPC app relay and wire it into the backend.
+        """Create the JSON-RPC app relay and wire it into the command layer.
 
         The relay routes ``apps.*`` locally and relays every other namespace
-        (``conversation.*`` ...) to the running app's ``/rpc``. It runs on this
-        loop; the DataChannel handler (which fires on the media thread) hops
-        frames onto it with ``run_coroutine_threadsafe``.
+        (``conversation.*`` ...) to the running app's ``/rpc``. The DataChannel
+        handler fires on the media thread and hops frames onto the relay's loop
+        with ``run_coroutine_threadsafe``.
         """
-        loop = asyncio.get_running_loop()
-        relay = JsonRpcRelay(app_manager, backend.broadcast_to_all_clients)
+        loop = self._jsonrpc_loop or asyncio.get_running_loop()
+        relay = JsonRpcRelay(
+            app_manager,
+            commands.broadcast_to_all_clients,
+            nfc_reader=self.nfc_reader,
+            daemon=self,
+        )
         self._jsonrpc_relay = relay
 
         def handler(raw: str, reply: Callable[[dict[str, Any]], None]) -> None:
-            asyncio.run_coroutine_threadsafe(relay.handle(raw, reply), loop)
+            coro = relay.handle(raw, reply)
+            try:
+                asyncio.run_coroutine_threadsafe(coro, loop)
+                return
+            except RuntimeError:
+                # The loop is closed (shutdown). Checking is_closed() first
+                # would still race with it, so catch the failure instead.
+                coro.close()
+            # Answer rather than drop the frame: a silent drop costs the
+            # caller its whole timeout and reads as an unreachable robot.
+            self.logger.error("JSON-RPC relay loop is closed, refusing %s", raw[:120])
+            try:
+                req = parse_request(raw)
+            except JsonRpcError:
+                return
+            if not req.is_notification:
+                reply(
+                    make_error(
+                        req.id,
+                        message="daemon relay is not available",
+                        reason="relay_unavailable",
+                    )
+                )
 
-        backend.set_jsonrpc_handler(handler)
+        commands.set_jsonrpc_handler(handler)
         self.logger.info("JSON-RPC app relay wired to the DataChannel")
 
     async def _start_central_signaling_relay(self) -> None:
@@ -195,14 +297,7 @@ class Daemon:
         if not self._media_server:
             return
 
-        try:
-            from huggingface_hub import get_token
-
-            hf_token = get_token()
-        except Exception as e:
-            self.logger.debug(f"No HF token available, central signaling disabled: {e}")
-            return
-
+        hf_token = hf_auth.get_hf_token()
         if not hf_token:
             self.logger.info("No HF token found, central signaling relay disabled")
             return
@@ -237,6 +332,10 @@ class Daemon:
                 self._media_server.set_session_failed_handler(
                     relay.notify_peer_session_failed
                 )
+                # Let the relay judge each session's liveness on its own
+                # peer-to-peer link (client RTCP + data channel) rather
+                # than on central's signaling.
+                relay.set_session_idle_probe(self._media_server.session_idle_seconds)
         except Exception as e:
             self.logger.warning(f"Failed to start central signaling relay: {e}")
 
@@ -267,11 +366,11 @@ class Daemon:
                 longer grace period before the robot is put back to sleep.
 
         """
-        backend = self.backend
-        if backend is None:
+        commands = self.commands
+        if commands is None:
             return
         try:
-            backend.request_idle_reset(expect_handoff=expect_handoff)
+            commands.request_idle_reset(expect_handoff=expect_handoff)
         except Exception as e:
             self.logger.warning(f"Idle reset request failed: {e}")
 
@@ -284,11 +383,11 @@ class Daemon:
         the timer - a WebRTC handshake slower than the handoff grace would
         let the daemon goto_sleep mid-session.
         """
-        backend = self.backend
-        if backend is None:
+        commands = self.commands
+        if commands is None:
             return
         try:
-            backend.cancel_idle_reset()
+            commands.cancel_idle_reset()
         except Exception as e:
             self.logger.warning(f"Idle reset cancel failed: {e}")
 
@@ -399,7 +498,8 @@ class Daemon:
                 hardware_config_filepath=hardware_config_filepath,
             )
 
-            self.ws_server = WSServer(backend=self.backend)
+            self.commands = CommandServer(self.backend)
+            self.ws_server = WSServer(commands=self.commands)
             self.ws_server.start()
             self._thread_publish_status = Thread(
                 target=self._publish_status, daemon=True
@@ -420,6 +520,7 @@ class Daemon:
                     if self.ws_server is not None:
                         self.ws_server.stop()
                     self.backend = None
+                    self.commands = None
 
             self.backend_run_thread = Thread(target=backend_wrapped_run)
             self.backend_run_thread.start()
@@ -433,16 +534,20 @@ class Daemon:
                 return self._status.state
 
             if self._media_server and not self._media_released:
-                if self.backend is not None:
-                    self.backend.setup_media_server(self._media_server)
-                    self.backend.set_restart_daemon_callback(self._spawn_webrtc_restart)
-                    self.backend.set_start_update_callback(self._spawn_webrtc_update)
+                if self.commands is not None:
+                    self.commands.setup_media_server(self._media_server)
+                    self.commands.set_restart_daemon_callback(
+                        self._spawn_webrtc_restart
+                    )
+                    self.commands.set_start_update_callback(self._spawn_webrtc_update)
+                # A failed start leaves it stopped: /api/media/acquire, or the
+                # next daemon start, retries it.
                 self._media_server.start()
 
             # Reset the robot to a clean idle state whenever the managed app
             # slot becomes free (remote session end/drop or local app exit), so
             # no client can leave it parked awake across sessions. Registered
-            # after the backend loop is up (setup_media_server) so
+            # after the command loop is up (setup_media_server) so
             # `request_idle_reset()` has a loop to hop onto, and *before* the
             # relay starts so no remote session can slip through unwired.
             self.robot_app_lock.set_on_became_free_handler(self._on_robot_slot_free)
@@ -457,11 +562,13 @@ class Daemon:
             # Wire the JSON-RPC app relay now that the backend + broadcast
             # paths exist. Runs on this (the main) loop; the DataChannel
             # transport schedules frames onto it.
-            if self.backend is not None and self.app_manager is not None:
-                self._setup_jsonrpc_relay(self.backend, self.app_manager)
+            if self.commands is not None and self.app_manager is not None:
+                self._setup_jsonrpc_relay(self.commands, self.app_manager)
 
                 # Start central signaling relay for remote WebRTC access
-                await self._start_central_signaling_relay()
+                # (acquire_media starts it when media is down).
+                if not self._media_down():
+                    await self._start_central_signaling_relay()
 
             # Wire the wake-up hook before any wake can fire (on-start below, or
             # later via button/REST on the wireless unit, which boots asleep).
@@ -547,12 +654,14 @@ class Daemon:
                 self._jsonrpc_relay = None
 
             if self._media_server and not self._media_released:
+                # Stop the central signaling relay first: it ends its
+                # sessions on central while they still exist, so clients
+                # are told the robot is going away.
+                await self._stop_central_signaling_relay()
                 # Stop pipeline (NULL) to release camera/audio hardware so
                 # external tools (rpicam-still, etc.) can access them.
                 # start() will rebuild the pipeline from scratch.
                 self._media_server.stop()
-                # Stop the central signaling relay
-                await self._stop_central_signaling_relay()
 
             if goto_sleep_on_stop:
                 try:
@@ -602,6 +711,7 @@ class Daemon:
                 self._status.state = DaemonState.ERROR
 
             self.backend = None
+            self.commands = None
 
         return self._status.state
 
@@ -763,12 +873,12 @@ class Daemon:
             self.logger.error(f"WebRTC start_update availability check failed: {e}")
             return f"Update availability check failed: {e}"
 
-        backend = self.backend
+        commands = self.commands
 
         def _broadcast(
             status: str, *, line: str | None = None, error: str | None = None
         ) -> None:
-            if backend is None:
+            if commands is None:
                 return
             payload: dict[str, Any] = {"type": "update_progress", "status": status}
             if line is not None:
@@ -776,7 +886,7 @@ class Daemon:
             if error is not None:
                 payload["error"] = error
             try:
-                backend.broadcast_to_all_clients(json.dumps(payload))
+                commands.broadcast_to_all_clients(json.dumps(payload))
             except Exception as e:
                 self.logger.warning(f"update_progress broadcast failed: {e}")
 
@@ -829,14 +939,20 @@ class Daemon:
     def _publish_status(self) -> None:
         self._thread_event_publish_status.clear()
         while self._thread_event_publish_status.is_set() is False:
+            ws_server = self.ws_server
+            if ws_server is not None:
+                # Cleared before reading the status, so a client registered
+                # from here on is woken for a status read after it connected.
+                ws_server.client_connected_event().clear()
             json_str = self.status().model_dump_json()
-            if self.ws_server is None:
+            if ws_server is None:
                 self.logger.warning(
                     f"WS server not initialized, cannot publish status: {json_str}"
                 )
+                time.sleep(1)
             else:
-                self.ws_server.publish_status(json_str)
-            time.sleep(1)
+                ws_server.publish_status(json_str)
+                ws_server.client_connected_event().wait(1)
 
     def _setup_backend(
         self,

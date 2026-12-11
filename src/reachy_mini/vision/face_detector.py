@@ -17,12 +17,16 @@ _MAX_STRIDE = 32
 
 @dataclass(frozen=True)
 class Face:
-    """A face detected in pixel coordinates: bounding box, eye centers, and nose."""
+    """A face detected in pixel coordinates: bounding box, eye centers, and nose.
+
+    ``score`` is YuNet's confidence in [0, 1], the value the detector filtered on.
+    """
 
     bbox: tuple[float, float, float, float]
     right_eye: tuple[float, float]
     left_eye: tuple[float, float]
     nose: tuple[float, float]
+    score: float
 
 
 def _nms(
@@ -64,7 +68,9 @@ class FaceDetector:
         self, score_threshold: float = 0.6, nms_threshold: float = 0.3
     ) -> None:
         """Create the YuNet detector, confined to one CPU thread."""
-        model_path = hf_hub_download(_MODEL_REPO, _MODEL_FILE, revision=_MODEL_REVISION)
+        model_path = hf_hub_download(
+            _MODEL_REPO, _MODEL_FILE, revision=_MODEL_REVISION, token=False
+        )
         options = ort.SessionOptions()
         # Confine the detector to one thread so it can't spread across cores and starve the loop.
         options.intra_op_num_threads = 1
@@ -123,8 +129,9 @@ class FaceDetector:
                     float(w[k]),
                     float(h[k]),
                 )
+                face_score = float(score[idx[k]])
                 boxes.append(box)
-                scores.append(float(score[idx[k]]))
+                scores.append(face_score)
                 faces.append(
                     Face(
                         bbox=box,
@@ -140,6 +147,7 @@ class FaceDetector:
                             float((col[k] + kps[k, 4]) * stride),
                             float((row[k] + kps[k, 5]) * stride),
                         ),
+                        score=face_score,
                     )
                 )
         return [faces[i] for i in _nms(boxes, scores, self._nms_threshold)]

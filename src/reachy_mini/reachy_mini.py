@@ -15,10 +15,7 @@ from typing import Dict, List, Literal, Optional, Union, cast
 
 import numpy as np
 import numpy.typing as npt
-from asgiref.sync import async_to_sync
-from scipy.spatial.transform import Rotation as R
 
-from reachy_mini.daemon.utils import daemon_check, is_local_camera_available
 from reachy_mini.io.protocol import (
     AppendRecordCmd,
     DaemonStatus,
@@ -42,8 +39,10 @@ from reachy_mini.io.ws_client import WSClient
 from reachy_mini.media.camera_constants import get_camera_specs_by_name
 from reachy_mini.media.media_manager import MediaBackend, MediaManager
 from reachy_mini.motion.move import Move
+from reachy_mini.utils.daemon import daemon_check, is_local_camera_available
 from reachy_mini.utils.discovery import find_robots
 from reachy_mini.utils.interpolation import InterpolationTechnique, minimum_jerk
+from reachy_mini.utils.rotation import Rotation as R
 from reachy_mini.vision.look_at import (
     default_head_to_camera_transform,
     look_at_image_pose,
@@ -605,6 +604,9 @@ class ReachyMini:
                 f"Daemon at {host!r} is named {status.robot_name!r}, "
                 f"expected {self.robot_name!r}."
             )
+        # get_status() consumed the status; keep it for the media setup, which
+        # would otherwise wait for the daemon's next 1 Hz publish.
+        client.status_received.set()
         return client
 
     def set_target(
@@ -690,6 +692,7 @@ class ReachyMini:
 
         Raises:
             ValueError: If neither head nor antennas are provided, or if duration is not positive.
+            MoveBusyError: If another move (from the dashboard, another client, or the daemon itself) is already running.
 
         """
         if head is None and antennas is None and body_yaw is None:
@@ -912,9 +915,9 @@ class ReachyMini:
 
         traj = minimum_jerk(np.array(current), np.array(target), duration)
 
-        t0 = time.time()
-        while time.time() - t0 < duration:
-            t = time.time() - t0
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < duration:
+            t = time.monotonic() - t0
             angles = traj(t)
 
             head_joint = angles[:7]  # First 7 angles for the head
@@ -1146,13 +1149,14 @@ class ReachyMini:
         if move.sound_path is not None and sound:
             self.media_manager.play_sound(str(move.sound_path))
 
-        t0 = time.time()
-        while time.time() - t0 < move.duration:
+        # Monotonic: the robot's wall clock jumps when it syncs after boot.
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < move.duration:
             if self._move_cancelled:
                 self.logger.info("Move cancelled, stopping playback")
                 break
 
-            t = min(time.time() - t0, move.duration - 1e-2)
+            t = min(time.monotonic() - t0, move.duration - 1e-2)
 
             head, antennas, body_yaw = move.evaluate(t)
             if head is not None:
@@ -1162,10 +1166,24 @@ class ReachyMini:
             if antennas is not None:
                 self.set_target_antenna_joint_positions(list(antennas))
 
-            elapsed = time.time() - t0 - t
+            elapsed = time.monotonic() - t0 - t
             if elapsed < sleep_period:
                 await asyncio.sleep(sleep_period - elapsed)
             else:
                 await asyncio.sleep(0.001)
 
-    play_move = async_to_sync(async_play_move)
+    def play_move(
+        self,
+        move: Move,
+        play_frequency: float = 100.0,
+        initial_goto_duration: float = 0.0,
+        sound: bool = True,
+    ) -> None:
+        """Play a Move and block until it ends. See ``async_play_move``.
+
+        Runs in the caller's thread, so Ctrl+C stops the move. From async code,
+        await ``async_play_move`` instead.
+        """
+        asyncio.run(
+            self.async_play_move(move, play_frequency, initial_goto_duration, sound)
+        )
