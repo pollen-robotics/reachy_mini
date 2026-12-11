@@ -610,10 +610,15 @@ We only have the led indication for "low battery" when it's time to charge it. (
 </details>
 
 <details>
-<summary><strong>The head may touch the body during some official motions</strong></summary>
+<summary><strong>The head touches or hits the rim of the body</strong></summary>
 
-This behavior is expected and not a hardware or software bug.  
+Light contact between the lower edges of the head and the rim of the body is expected, during some official motions or at large body rotations.
+This behavior is not a hardware or software bug.  
 However, since it can be confusing, we will update those motions to avoid this contact.
+
+The SDK's [safety limits](./SDK/core-concept.md) (for example, at most 65° between head and body yaw) clamp the commanded positions, but they do not prevent every contact.
+
+If the contact is hard, or comes with noise or errors, please share a short video with the team.
 
 </details>
 
