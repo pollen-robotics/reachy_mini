@@ -156,5 +156,11 @@ async def test_recorded_move_while_busy_is_not_acked(
     )
 
     assert replies == [
-        {"command": "play_recorded_move", "status": "error", "error": MOVE_BUSY_ERROR}
+        {
+            "command": "play_recorded_move",
+            "move_name": "happy",
+            "dataset_name": "d",
+            "status": "error",
+            "error": MOVE_BUSY_ERROR,
+        }
     ]

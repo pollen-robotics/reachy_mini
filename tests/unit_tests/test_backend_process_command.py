@@ -178,12 +178,8 @@ async def test_goto_sleep_completes(sim_backend: Any, sim_commands: Any) -> None
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "move_name, dataset_name, busy, status",
-    [
-        ("no1", None, False, "ok"),
-        ("nope", "someone/moves", False, "error"),
-        ("no1", None, True, "error"),
-    ],
+    "move_name, dataset_name, status",
+    [("no1", None, "ok"), ("nope", "someone/moves", "error")],
 )
 async def test_play_recorded_move_acks_echo_the_request(
     sim_backend: Any,
@@ -191,10 +187,9 @@ async def test_play_recorded_move_acks_echo_the_request(
     monkeypatch: pytest.MonkeyPatch,
     move_name: str,
     dataset_name: str | None,
-    busy: bool,
     status: str,
 ) -> None:
-    """Every ack echoes move_name and dataset_name, so clients can match them."""
+    """Both acks echo move_name and dataset_name, so clients can match them."""
     import reachy_mini.motion.recorded_move as recorded_move
 
     class FakeMoves:
@@ -208,8 +203,6 @@ async def test_play_recorded_move_acks_echo_the_request(
 
     monkeypatch.setattr(recorded_move, "RecordedMoves", FakeMoves)
     sim_backend.play_move = AsyncMock()
-    if busy:
-        sim_backend._active_move_depth = 1  # makes is_move_running True
     responses = _dispatch(
         sim_commands,
         PlayRecordedMoveCmd(move_name=move_name, dataset_name=dataset_name),
