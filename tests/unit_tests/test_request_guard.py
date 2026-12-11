@@ -298,6 +298,26 @@ def test_an_app_page_is_one_by_its_port(pages, origin):
 @pytest.mark.parametrize(
     "origin",
     [
+        "http://evil.example:8100",  # a website on a page's port
+        "http://8.8.8.8:8101",  # a public address on a page's port
+    ],
+)
+def test_a_website_on_a_page_port_is_not_an_app_page(pages, origin):
+    """The port names the app, but only on the robot's own network."""
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with pages.websocket_connect(
+            "/ws/client", headers={**_WS_LOCAL_HOST, "origin": origin}
+        ):
+            pass
+    assert exc_info.value.code == 1008
+    resp = pages.post("/write", headers={"origin": origin})
+    assert resp.status_code == 403
+    assert resp.json() == {"detail": "Cross-origin request rejected"}
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
         "http://192.168.1.95:8102",  # never handed out
         "http://192.168.1.95:8000",  # the dashboard
         "https://192.168.1.95:8101",  # a page is served over http only

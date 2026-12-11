@@ -158,6 +158,14 @@ def _is_local_name(host: str) -> bool:
     return host in _LOCAL_HOSTNAMES or host.endswith(".local")
 
 
+def _is_local_origin_host(host: str) -> bool:
+    """Tell whether a host is on the robot's own network (local name, private IP)."""
+    if _is_local_name(host):
+        return True
+    ip = _parse_ip(host)
+    return ip is not None and (ip.is_loopback or ip.is_private or ip.is_link_local)
+
+
 def is_trusted_host(host: str | None) -> bool:
     """Check a request ``Host`` header hostname.
 
@@ -178,8 +186,9 @@ def is_app_page_origin(origin: str) -> bool:
     The robot serves each installed JS app's page from its own address, on a
     port of the app's own (see ``reachy_mini.apps.js_sites``): code from the
     app's Space, at a private-network origin, which is not the local user.
-    Only the port is compared, as the page may be reached under any of the
-    robot's addresses or names.
+    The port names the app; the host only has to be local, as the page may be
+    reached under any of the robot's addresses or names. A website on the same
+    port is not an app's page: it is refused like any other site.
     """
     try:
         parts = urlsplit(origin)
@@ -187,6 +196,8 @@ def is_app_page_origin(origin: str) -> bool:
     except ValueError:
         return False
     if parts.scheme != "http" or port is None:
+        return False
+    if not parts.hostname or not _is_local_origin_host(parts.hostname):
         return False
     from reachy_mini.apps.js_installed import page_ports
 
@@ -213,14 +224,7 @@ def is_trusted_origin(origin: str) -> bool:
     if is_app_page_origin(origin):
         return False
     host = parts.hostname
-    if not host:
-        return False
-    if _is_local_name(host):
-        return True
-    ip = _parse_ip(host)
-    if ip is not None:
-        return ip.is_loopback or ip.is_private or ip.is_link_local
-    return False
+    return bool(host and _is_local_origin_host(host))
 
 
 class LocalNetworkGuardMiddleware:
