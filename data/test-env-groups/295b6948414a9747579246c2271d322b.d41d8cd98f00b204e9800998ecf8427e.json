@@ -1,1 +1,1 @@
-{"id":"295b6948414a9747579246c2271d322b.d41d8cd98f00b204e9800998ecf8427e","fullName":"tests.unit_tests.test_autostart_app#test_rearm_unknown_app_arms_nothing","name":"test_rearm_unknown_app_arms_nothing","status":"passed","testResultsByEnv":{"default":"c664959c8d205f645b485dbce0d22aed"}}
+{"id":"295b6948414a9747579246c2271d322b.d41d8cd98f00b204e9800998ecf8427e","fullName":"tests.unit_tests.test_autostart_app#test_rearm_unknown_app_arms_nothing","name":"test_rearm_unknown_app_arms_nothing","status":"passed","testResultsByEnv":{"default":"9851c747fe385f017b9c186a5dc78ee5"}}
