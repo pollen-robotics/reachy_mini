@@ -4,6 +4,9 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict
 
+# Set by the daemon for the apps it starts: the port its FastAPI server listens on.
+DAEMON_PORT_ENV = "REACHY_MINI_DAEMON_PORT"
+
 
 class SourceKind(str, Enum):
     """Kinds of app source."""
