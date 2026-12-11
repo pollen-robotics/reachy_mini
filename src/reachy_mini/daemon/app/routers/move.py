@@ -163,15 +163,23 @@ async def play_goto_sleep(backend: Backend = Depends(get_backend)) -> MoveUUID:
     return create_move_task(backend.goto_sleep())
 
 
+async def load_recorded_moves(dataset_name: str) -> RecordedMoves:
+    """Load a recorded-move library off the event loop (a cold cache downloads it)."""
+    try:
+        # dataset_token may refresh the HF login over the network: in the thread too.
+        return await asyncio.to_thread(
+            lambda: RecordedMoves(dataset_name, token=dataset_token(dataset_name))
+        )
+    except RepositoryNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
 @router.get("/recorded-move-datasets/list/{dataset_name:path}")
 async def list_recorded_move_dataset(
     dataset_name: str,
 ) -> list[str]:
     """List available recorded moves in a dataset."""
-    try:
-        moves = RecordedMoves(dataset_name, token=dataset_token(dataset_name))
-    except RepositoryNotFoundError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+    moves = await load_recorded_moves(dataset_name)
 
     return moves.list_moves()
 
@@ -183,10 +191,7 @@ async def play_recorded_move_dataset(
     backend: Backend = Depends(get_backend),
 ) -> MoveUUID:
     """Request the robot to play a predefined recorded move from a dataset."""
-    try:
-        recorded_moves = RecordedMoves(dataset_name, token=dataset_token(dataset_name))
-    except RepositoryNotFoundError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+    recorded_moves = await load_recorded_moves(dataset_name)
     try:
         move = recorded_moves.get(move_name)
     except ValueError as e:
