@@ -22,8 +22,10 @@ Events:
 | `update_result` | previous and new version, success, error type |
 | `client_connected` | client kind (desktop, mobile, web, Python SDK), its version and OS; for an unknown kind, its short name |
 | `js_app_started` / `js_app_stopped` | app id of the JS app, duration |
-| `usage_tick` | sent when the robot stops being used, every hour while use goes on, and when the daemon stops; never while idle: how many seconds it was in use, the kinds of clients and the app ids in use. An open desktop or mobile app counts as use, even while the robot sleeps |
+| `usage_tick` | sent when the robot stops being used, every hour while use goes on, and when the daemon stops; never while idle: how many seconds it was in use, the kinds of clients, the app ids and the NFC hats in use. An open desktop or mobile app counts as use, even while the robot sleeps |
 | `move_played` | dataset and move name for Pollen's move libraries; `other` for any other dataset. Moves a Python app plays itself, through the SDK, aren't seen |
+| `nfc_reader_connected` | once per run, when the NFC reader of the Accessory Pack answers: its board version |
+| `nfc_tag_placed` | each time a tag is put on the NFC reader: the personality of one of the Accessory Pack's three hats; otherwise only `builtin`, `user` (a personality you created, never its name), `blank`, `other` or `unreadable`. The tag's id and content are never sent |
 
 The app id is the Hugging Face Space id for public apps only. Private or local apps are reported as `private`. A JS app's id is checked by the app itself, which asks the Hugging Face Hub, without credentials, whether its Space is public.
 
