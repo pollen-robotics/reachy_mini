@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisco
 from huggingface_hub.errors import RepositoryNotFoundError
 from pydantic import BaseModel
 
-from reachy_mini.motion.recorded_move import RecordedMoves, get_recorded_moves
+from reachy_mini.motion.recorded_move import RecordedMoves
 from reachy_mini.utils.interpolation import InterpolationTechnique
 
 from ....daemon.backend.abstract import Backend
@@ -162,15 +162,9 @@ async def play_goto_sleep(backend: Backend = Depends(get_backend)) -> MoveUUID:
 
 
 async def load_recorded_moves(dataset_name: str) -> RecordedMoves:
-    """Load a recorded-move library without blocking the event loop.
-
-    Building a library reads the whole dataset, and downloads it first when the
-    HF cache is cold. Both are synchronous, so running them inline would freeze
-    every other route and the state stream until they finish - unreachable HF
-    turns one emotion into a dead daemon. Hand it to a worker thread instead.
-    """
+    """Load a recorded-move library off the event loop (a cold cache downloads it)."""
     try:
-        return await asyncio.to_thread(get_recorded_moves, dataset_name)
+        return await asyncio.to_thread(RecordedMoves, dataset_name)
     except RepositoryNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
