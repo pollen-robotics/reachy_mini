@@ -10,7 +10,7 @@ untouched for any other host.
 import threading
 import time
 from collections.abc import Callable, Iterator
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import ANY, MagicMock, call, patch
 
 import pytest
 import websockets.exceptions
@@ -21,8 +21,11 @@ from reachy_mini.io.protocol import (
     DaemonStatus,
     GotoTaskRequest,
     HeadPoseMsg,
+    ImuDataMsg,
     JointPositionsMsg,
     SetTargetCmd,
+    SubscribeImuCmd,
+    UnsubscribeImuCmd,
 )
 from reachy_mini.io.ws_client import WSClient, _is_loopback_host
 from reachy_mini.reachy_mini import ReachyMini
@@ -85,6 +88,52 @@ def test_connect_disables_compression_for_localhost(mock_connect: MagicMock) -> 
     mock_connect.assert_called_once_with(
         "ws://127.0.0.1:1234/ws/sdk", compression=None, additional_headers=ANY
     )
+
+
+@patch("reachy_mini.io.ws_client.ws_sync.connect")
+def test_imu_stream_is_opt_in(mock_connect: MagicMock) -> None:
+    """Connect mutes imu_data; the first IMU read subscribes once and gets a sample."""
+    fake_ws = _make_fake_ws()
+    mock_connect.return_value = fake_ws
+    client = WSClient(host="localhost", port=1234)
+    assert fake_ws.send.call_args_list == [call(UnsubscribeImuCmd().model_dump_json())]
+
+    reading = ImuDataMsg(
+        accelerometer=[0.0, 0.0, 9.81],
+        gyroscope=[0.0, 0.0, 0.0],
+        quaternion=[1.0, 0.0, 0.0, 0.0],
+        temperature=30.0,
+    )
+    # The daemon answers the subscribe with a sample.
+    fake_ws.send.side_effect = lambda _: client._dispatch(reading)
+    assert client.get_current_imu_data() is reading
+    assert client.get_current_imu_data() is reading
+    assert fake_ws.send.call_args_list[1:] == [
+        call(SubscribeImuCmd().model_dump_json())
+    ]
+    client.disconnect()
+
+
+@patch("reachy_mini.io.ws_client.RECONNECT_FIRST_DELAY_S", 0.0)
+@patch("reachy_mini.io.ws_client.ws_sync.connect")
+def test_reconnect_resubscribes_imu_wanted_mid_connect(mock_connect: MagicMock) -> None:
+    """First IMU read lands after _open_socket muted the new socket: _reconnect resubscribes."""
+    first_ws = _make_fake_ws()
+    mock_connect.return_value = first_ws
+    client = WSClient(host="localhost", port=1234)
+
+    new_ws = _make_fake_ws()
+    # The app's first mini.imu read runs right after the unsubscribe went out.
+    new_ws.send.side_effect = lambda _: setattr(client, "_imu_wanted", True)
+    mock_connect.return_value = new_ws
+    assert client._reconnect()
+
+    assert new_ws.send.call_args_list == [
+        call(UnsubscribeImuCmd().model_dump_json()),
+        call(SubscribeImuCmd().model_dump_json()),
+    ]
+    client.disconnect()
+    first_ws.close()  # releases the recv thread, which sees the stop event
 
 
 @pytest.mark.parametrize("host", ["localhost", "LOCALHOST", " Localhost "])
@@ -194,9 +243,9 @@ def _client_whose_send_fails(
 ) -> WSClient:
     """Build a client that still believes it is alive, on a socket already closed."""
     fake_ws = _make_fake_ws()
-    fake_ws.send.side_effect = error
     mock_connect.return_value = fake_ws
     client = WSClient(host="localhost", port=1234)
+    fake_ws.send.side_effect = error
     client._is_alive = True
     return client
 
@@ -329,7 +378,7 @@ def test_client_reconnects_when_the_server_hangs_up() -> None:
                 client.send_command(SetTargetCmd(head=[0.0] * 16))
             except ConnectionError:
                 return False
-            return any(index == 2 for index, _ in received)
+            return any(index == 2 and "set_target" in msg for index, msg in received)
 
         assert _wait_for(command_reached_new_line)
         client.disconnect()

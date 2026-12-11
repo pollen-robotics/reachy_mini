@@ -33,8 +33,10 @@ from reachy_mini.io.protocol import (
     JointPositionsMsg,
     MoveBusyError,
     RecordedDataMsg,
+    SubscribeImuCmd,
     TaskProgress,
     TaskRequest,
+    UnsubscribeImuCmd,
     server_msg_adapter,
 )
 
@@ -101,6 +103,7 @@ class WSClient(AbstractClient):
         self._last_joint_positions: JointPositionsMsg | None = None
         self._last_head_pose: HeadPoseMsg | None = None
         self._last_imu_data: ImuDataMsg | None = None
+        self._imu_wanted = False
         self._last_recorded_data: RecordedDataMsg | None = None
         self._recorded_data_ready = threading.Event()
         self._is_alive = False
@@ -132,12 +135,21 @@ class WSClient(AbstractClient):
         # bandwidth on) and costs CPU at the daemon's 50 Hz state stream rate.
         compression = None if _is_loopback_host(self.host) else "deflate"
         try:
-            return ws_sync.connect(
+            ws = ws_sync.connect(
                 self._uri,
                 compression=compression,
                 additional_headers={"X-Reachy-Client": _client_header()},
             )
-        except (OSError, websockets.exceptions.InvalidHandshake, TimeoutError) as e:
+            # imu_data is opt-in: mute it until the first get_current_imu_data().
+            if not self._imu_wanted:
+                ws.send(UnsubscribeImuCmd().model_dump_json())
+            return ws
+        except (
+            OSError,
+            websockets.exceptions.InvalidHandshake,
+            websockets.exceptions.ConnectionClosed,
+            TimeoutError,
+        ) as e:
             raise ConnectionError(f"Failed to connect to {self._uri}: {e}") from e
 
     def wait_for_connection(self, timeout: float = 5.0) -> None:
@@ -269,6 +281,12 @@ class WSClient(AbstractClient):
                 delay = min(delay * 2, RECONNECT_MAX_DELAY_S)
                 continue
             self._ws = ws
+            # A first IMU read during _open_socket may have subscribed on the old socket.
+            if self._imu_wanted:
+                try:
+                    ws.send(SubscribeImuCmd().model_dump_json())
+                except websockets.exceptions.ConnectionClosed:
+                    pass  # dead already: the recv loop reconnects again
             # disconnect() may have run while we were connecting: close this socket.
             if self._stop_event.is_set():
                 ws.close()
@@ -337,7 +355,20 @@ class WSClient(AbstractClient):
             ImuDataMsg with accelerometer, gyroscope, quaternion, and temperature,
             or None if no data has been received yet or IMU is not available.
 
+        The daemon only streams IMU data once asked: the first call
+        subscribes and waits up to 0.5 s for a fresh sample.
+
         """
+        if not self._imu_wanted:
+            self._imu_wanted = True
+            self.imu_data_received.clear()
+            try:
+                if self._ws is not None:
+                    self._ws.send(SubscribeImuCmd().model_dump_json())
+            except websockets.exceptions.ConnectionClosed:
+                pass  # _reconnect re-subscribes since _imu_wanted is set
+            # Never set on IMU-less robots (Lite), hence the short timeout.
+            self.imu_data_received.wait(0.5)
         return self._last_imu_data
 
     def wait_for_recorded_data(self, timeout: float = 5.0) -> bool:
