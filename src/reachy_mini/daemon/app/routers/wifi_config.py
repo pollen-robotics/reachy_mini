@@ -25,6 +25,9 @@ from reachy_mini.utils.hardware_id import get_pin
 HOTSPOT_SSID = "reachy-mini-ap"
 HOTSPOT_PASSWORD = "reachy-mini"
 
+# English output for the parser, UTF-8 so non-ASCII SSIDs don't become "?".
+nmcli.set_lang("C.UTF-8")
+
 
 router = APIRouter(
     prefix="/wifi",
