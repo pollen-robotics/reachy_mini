@@ -136,3 +136,41 @@ def test_get_webrtc_latency_ms(config_path: Path, stored, expected):
     if stored is not None:
         startup_app_config._update("webrtc_latency_ms", stored)
     assert startup_app_config.get_webrtc_latency_ms() == expected
+
+
+# ─── startup app: off vs never chosen ─────────────────────────────────────
+
+
+def test_turning_the_startup_app_off_is_stored(config_path: Path):
+    startup_app_config.set_startup_app("foo")
+    startup_app_config.set_startup_app_triggers(["boot"])
+    startup_app_config.set_startup_app(None)
+    assert _stored(config_path) == {"startup_app": None}
+    assert startup_app_config.get_startup_app() is None
+    assert startup_app_config.get_startup_app_triggers() == ["boot", "antenna"]
+
+
+def test_the_default_startup_app_applies_only_until_one_is_chosen(config_path: Path):
+    startup_app_config.default_startup_app("conv")
+    assert startup_app_config.get_startup_app() == "conv"
+    assert startup_app_config.get_startup_app_triggers() == ["antenna"]
+
+    startup_app_config.set_startup_app("foo")
+    startup_app_config.default_startup_app("conv")
+    assert startup_app_config.get_startup_app() == "foo"
+
+    startup_app_config.set_startup_app(None)
+    startup_app_config.default_startup_app("conv")
+    assert startup_app_config.get_startup_app() is None
+
+
+def test_a_forgotten_startup_app_gets_the_default_again(config_path: Path):
+    """Its app removed: as if never chosen, unlike turned off."""
+    startup_app_config.set_startup_app("foo")
+    startup_app_config.set_startup_app_triggers(["boot"])
+    startup_app_config.forget_startup_app()
+    assert _stored(config_path) == {}
+
+    assert startup_app_config.default_startup_app("conv")
+    assert startup_app_config.get_startup_app() == "conv"
+    assert startup_app_config.get_startup_app_triggers() == ["antenna"]

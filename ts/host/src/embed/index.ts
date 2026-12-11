@@ -45,7 +45,8 @@ import {
   isProtocolMessage,
 } from '../lib/protocol';
 import { fetchRobotsFromCentral } from '../lib/centralRest';
-import { createLogger } from '@pollen-robotics/reachy-mini-sdk';
+import { createLogger, readLanConfig, type LanConfig } from '@pollen-robotics/reachy-mini-sdk';
+import { readUrlConfig } from '../lib/settings';
 import { maybeWarnSdkStale } from '../lib/sdkStaleness';
 import type {
   AppConnectingStep,
@@ -275,6 +276,12 @@ export interface ConnectToHostOptions {
   /** Origin of the host's window. Defaults to
    *  `window.location.origin` (same-origin iframe). */
   expectedOrigin?: string;
+  /** Wake the robot before the app shows, and put it to sleep with its
+   *  motors off when the user leaves through the host. Default `true`.
+   *  Pass `false` from the page of an app with a robot module: the module
+   *  moves the robot, so waking it on open and sleeping it on leave would
+   *  cut into what the module does. */
+  wakeAndSleep?: boolean;
 }
 
 /**
@@ -420,6 +427,10 @@ async function bootOnce(
   wipeUrlHash();
 
   if (!creds) {
+    // A page the robot serves (an installed app) needs no host: it
+    // talks to that robot's daemon directly.
+    const lan = await readLanConfig();
+    if (lan) return bootLan(options, lan);
     throw new Error(
       '[reachy-mini-sdk/host/embed] no creds bundle found in URL hash. ' +
         'Was the embed mounted directly without ?embedded=1#creds=...?',
@@ -427,13 +438,7 @@ async function bootOnce(
   }
 
   // 2. Wait for the SDK script to finish loading.
-  const sdkReady = await waitForSdkReady(SDK_READY_TIMEOUT_MS);
-  if (!sdkReady) {
-    throw new Error(
-      '[reachy-mini-sdk/host/embed] window.ReachyMini did not become ' +
-        `available within ${SDK_READY_TIMEOUT_MS}ms - check the SDK CDN tag.`,
-    );
-  }
+  await waitForSdk();
 
   // 3. Seed the HF token before SDK construction so authenticate()
   //    resolves without a redirect. Lenient on the user-name key:
@@ -462,7 +467,8 @@ async function bootOnce(
   appSdkVersion = typeof sdk.sdkVersion === 'string' ? sdk.sdkVersion : null;
 
   // 5. Build the bridge (subscriber registry) + post ready.
-  const bridge = createBridge(expectedOrigin, sdk);
+  const wakeAndSleep = options.wakeAndSleep ?? true;
+  const bridge = createBridge(expectedOrigin, sdk, wakeAndSleep);
   postToHost({
     source: PROTOCOL_SOURCE,
     type: 'embed:ready',
@@ -527,10 +533,12 @@ async function bootOnce(
 
   // Await the wake-up trajectory to completion (not fire-and-forget) so the
   // app is only revealed once the robot has finished its wake animation.
-  pushAppState('connecting', 'wake');
-  postDebug('boot:wake:start');
-  await awaitFullyAwake(sdk);
-  postDebug('boot:wake:ok', { awake: sdk.isAwake() });
+  if (wakeAndSleep) {
+    pushAppState('connecting', 'wake');
+    postDebug('boot:wake:start');
+    await awaitFullyAwake(sdk);
+    postDebug('boot:wake:ok', { awake: sdk.isAwake() });
+  }
 
   // 8. We're live. Wire pagehide cleanup so the SDK releases the
   //    robot if the browser kills the tab.
@@ -556,6 +564,52 @@ async function bootOnce(
   //    can show a true live latency instead of a frozen value.
   startLiveLinkMonitor(sdk);
 
+  return bridge.buildHandle<unknown>(sdk, live);
+}
+
+async function waitForSdk(): Promise<void> {
+  if (!(await waitForSdkReady(SDK_READY_TIMEOUT_MS))) {
+    throw new Error(
+      '[reachy-mini-sdk/host/embed] window.ReachyMini did not become ' +
+        `available within ${SDK_READY_TIMEOUT_MS}ms - check the SDK CDN tag.`,
+    );
+  }
+}
+
+/**
+ * Boot an app whose page the robot served: no host shell, no HF account,
+ * no central relay. The SDK opens the daemon's `/ws/client` (the data
+ * channel's protocol over the robot's network); the rest is the regular
+ * boot. There is no WebRTC, so `media` has no streams: camera and
+ * microphone are the app's robot module's (`ctx.media`).
+ */
+async function bootLan(
+  options: ConnectToHostOptions,
+  lan: LanConfig,
+): Promise<ConnectedHandle<unknown>> {
+  await waitForSdk();
+  const sdk: ReachyMiniInstance = new window.ReachyMini({
+    appName: lan.app,
+    ...options.sdkOptions,
+  });
+  appSdkVersion = typeof sdk.sdkVersion === 'string' ? sdk.sdkVersion : null;
+  const wakeAndSleep = options.wakeAndSleep ?? true;
+  const bridge = createBridge(window.location.origin, sdk, wakeAndSleep);
+  const live: LiveState = {
+    theme: window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark',
+    config: readUrlConfig(),
+    appName: lan.app,
+    hostName: 'Reachy Mini',
+    userName: null,
+    robotPeerId: '',
+    robotHardwareId: null,
+  };
+  postDebug('boot:lan:start', { client: lan.client });
+  await sdk.connectLan(lan.client);
+  daemonVersion = await readDaemonVersion(sdk);
+  if (wakeAndSleep) await awaitFullyAwake(sdk);
+  bridge.attachPageHide(sdk);
+  postDebug('boot:lan:ok', { daemonVersion });
   return bridge.buildHandle<unknown>(sdk, live);
 }
 
@@ -586,7 +640,7 @@ async function bootOnceCredsOnly(
   // 4. (Skipped — no `new ReachyMini`.)
 
   // 5. Bridge + post ready.
-  const bridge = createBridge(expectedOrigin, null);
+  const bridge = createBridge(expectedOrigin, null, false);
   postToHost({
     source: PROTOCOL_SOURCE,
     type: 'embed:ready',
@@ -681,7 +735,11 @@ async function resolveLivePeerId(
 
 // `sdk` is null for credentials-only embeds (no ReachyMini instance):
 // they can't drive a daemon update, so `host:start-update` is ignored.
-function createBridge(expectedOrigin: string, sdk: ReachyMiniInstance | null) {
+function createBridge(
+  expectedOrigin: string,
+  sdk: ReachyMiniInstance | null,
+  sleepOnLeave: boolean,
+) {
   type LeaveCb = () => void | Promise<void>;
   type ThemeCb = (t: ThemeMode) => void;
   type ConfigCb = (c: unknown) => void;
@@ -784,7 +842,8 @@ function createBridge(expectedOrigin: string, sdk: ReachyMiniInstance | null) {
     // Credentials-only embeds have no SDK session to wind down: their
     // backend owns the robot connection, so we only fire the leave
     // handlers (which typically beacon the backend) and ack right away.
-    if (sdk) {
+    // Neither does an app whose robot module moves the robot.
+    if (sdk && sleepOnLeave) {
       const sleepStartedAt = Date.now();
       let sleepOutcome: 'ok' | 'hard-timeout' | 'error' = 'ok';
       try {
@@ -1103,8 +1162,14 @@ function waitForSdkReady(timeoutMs: number): Promise<boolean> {
   });
 }
 
+/** Whether a host shell embeds us: a top-level page (served by the
+ *  robot) has none to tell anything. */
+function hasHost(): boolean {
+  return typeof window !== 'undefined' && window.parent !== window;
+}
+
 function postToHost(msg: EmbedToHostMsg): void {
-  if (typeof window === 'undefined') return;
+  if (!hasHost()) return;
   // Mode B (mobile WebView) embeds us in an iframe at a DIFFERENT
   // origin than the parent shell. Sending to
   // `window.location.origin` then makes the browser drop the
@@ -1411,16 +1476,18 @@ function isLifecycleTag(tag: string): boolean {
 function postDebug(tag: string, payload: Record<string, unknown> = {}): void {
   if (typeof window === 'undefined') return;
   try {
-    window.parent.postMessage(
-      {
-        source: PROTOCOL_SOURCE,
-        type: 'embed:debug',
-        version: PROTOCOL_VERSION,
-        tag,
-        payload,
-      },
-      parentTargetOrigin,
-    );
+    if (hasHost()) {
+      window.parent.postMessage(
+        {
+          source: PROTOCOL_SOURCE,
+          type: 'embed:debug',
+          version: PROTOCOL_VERSION,
+          tag,
+          payload,
+        },
+        parentTargetOrigin,
+      );
+    }
   } catch {
     /* ignore */
   }

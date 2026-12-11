@@ -1,3 +1,4 @@
 recursive-include src/reachy_mini/assets *
 recursive-include src/reachy_mini/templates *
 recursive-include src/reachy_mini/descriptions *
+recursive-include src/reachy_mini/apps/js *

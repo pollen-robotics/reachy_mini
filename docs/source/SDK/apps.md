@@ -216,30 +216,26 @@ curl -X POST http://<HOST>/api/apps/start-app/my_app
 curl -X POST http://<HOST>/api/apps/stop-current-app
 ```
 
-### 4. Make an app start on wake-up or antenna touch
+### 4. Make an app start on its own: robot start or antenna touch
 
-Use the daemon's existing `--startup-app` option when you want one installed
-app to be the default experience:
-
-```bash
-reachy-mini-daemon --startup-app reachy_mini_conversation_app
-```
-
-If the app is not installed yet but exists in the app catalog, the daemon
-installs it before the robot wakes up. The app starts after wake-up. On an idle
-robot that is already running the daemon while asleep, touching an antenna also
-wakes the robot and starts the same startup app.
-
-For example, the Wireless flow keeps the daemon running without waking the
-robot immediately:
+Pick one installed app, a Python app or a JS app with a robot module, and what
+starts it:
 
 ```bash
-reachy-mini-daemon --wireless-version --no-wake-up-on-start --startup-app reachy_mini_conversation_app
+curl -X PUT http://<HOST>/api/apps/startup-app -H "Content-Type: application/json" -d '{"startup_app": "reachy_mini_conversation_app", "triggers": ["boot", "antenna"]}'
 ```
 
-No extra antenna-specific flag is needed: setting `--startup-app <app_name>` is
-the opt-in. The app only starts when the managed app slot is free, so it does
-not replace a running local app or an active remote session.
+| Trigger | Starts the app |
+|---|---|
+| `boot` | Right after the daemon starts, with no phone, page or touch. A Wireless robot is still asleep then: the app wakes it when it wants to move. |
+| `antenna` | When an antenna of an idle robot is touched. It wakes the robot first. |
+| `wake_word` | Kept for the wake word; does nothing yet. |
+
+Leaving `triggers` out keeps the current ones for the same app; another app, or one set before triggers existed, gets both `boot` and `antenna`. The app only starts when the
+managed app slot is free, so it does not replace a running local app or an
+active remote session.
+
+When the mobile app installs the conversation app (`reachy_mini_conversation_app`) for the first conversation, a Wireless robot that never had a startup app makes it the startup app, on an antenna touch. Setting `null` turns it off, and the robot remembers that. Removing the startup app forgets the choice, as if none was ever made.
 
 ---
 
@@ -320,9 +316,10 @@ curl -X POST http://<HOST>/api/apps/remove/<app_name>
 # Update an app to the latest version (returns a job_id)
 curl -X POST http://<HOST>/api/apps/update/<app_name>
 
-# App that auto-starts on wake-up: read, set, clear
+# App the robot starts on its own: read, set (with its triggers), clear
 curl http://<HOST>/api/apps/startup-app
 curl -X PUT http://<HOST>/api/apps/startup-app -H "Content-Type: application/json" -d '{"startup_app": "<app_name>"}'
+curl -X PUT http://<HOST>/api/apps/startup-app -H "Content-Type: application/json" -d '{"startup_app": "<app_name>", "triggers": ["boot"]}'
 curl -X PUT http://<HOST>/api/apps/startup-app -H "Content-Type: application/json" -d '{"startup_app": null}'
 ```
 

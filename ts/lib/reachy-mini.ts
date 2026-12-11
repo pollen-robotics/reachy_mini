@@ -9,6 +9,8 @@ import {
     oauthLoginUrl,
 } from '@huggingface/hub';
 
+import { openLocalLink, readLanConfig } from './local-link.js';
+import type { CommandChannel } from './local-link.js';
 import { createLogger } from './logger.js';
 import { degToRad, rpyToMatrix } from './math.js';
 import { MessageReassembler } from './message-chunks.js';
@@ -130,6 +132,10 @@ const PEER_LINK_LIVE_MS = 2500;
 
 /** How many closed session ids to remember, to ignore their late endSession. */
 const RETIRED_SESSIONS_MAX = 8;
+// A dropped LAN link (daemon restart, Wi-Fi blip) is re-dialled after 1 s,
+// then twice as late each time, up to every 10 s.
+const DIRECT_REDIAL_FIRST_MS = 1000;
+const DIRECT_REDIAL_MAX_MS = 10_000;
 
 /**
  * Central pings an idle signaling stream every 30 s. Silence well past that
@@ -195,6 +201,10 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
     // out of order (older seq) are dropped so a late packet can't rewind the
     // live mirror. `null` until the first pose frame.
     private _lastPoseSeq: number | null = null;
+    // Connected straight to the daemon (`connectLocal` / `connectLan`), with no
+    // central session to end, and the pending redial of a dropped LAN link.
+    private _direct = false;
+    private _directRedial: ReturnType<typeof setTimeout> | null = null;
     // When the last pushed pose frame was applied, used to park the periodic
     // `get_state` poll while the stream is live (see POSE_STREAM_FRESH_MS).
     private _lastPoseFrameAt = 0;
@@ -219,7 +229,8 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
 
     // ─── WebRTC ──────────────────────────────────────────────────────────
     _pc: RTCPeerConnection | null = null;
-    private _dc: RTCDataChannel | null = null;
+    // The WebRTC control DataChannel, or the loopback link on the robot.
+    private _dc: CommandChannel | null = null;
     private _sessionId: string | null = null;
     /** Our session after central dropped it while the peer link lived on. */
     private _staleSessionId: string | null = null;
@@ -650,6 +661,18 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
             };
         }
 
+        // A page served by the robot itself: straight to its daemon, with
+        // no HF account, central relay or robot to pick.
+        const lan = token ? null : await readLanConfig();
+        if (lan) {
+            await this.connectLan(lan.client);
+            if (wakeOnConnect) {
+                try { await this.ensureAwake(); }
+                catch (e) { log.warn('autoConnect: ensureAwake failed:', e); }
+            }
+            return { robotId: this._selectedRobotId!, robotName: null, isEmbedded: false, lan: true };
+        }
+
         const _prevAutoStartFromUrl = this._autoStartFromUrl;
         this._autoStartFromUrl = false;
 
@@ -949,7 +972,7 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
                     return;
                 }
                 this._dc = ch;
-                this._dc.onopen = () => {
+                ch.onopen = () => {
                     this._dcOpen = true;
                     this._checkSessionReady();
                     // No reply slot: an app's own getVersion() must not be superseded.
@@ -960,7 +983,7 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
                 // Replies over 64 KiB arrive as ordered chunks; one
                 // reassembler per channel, so nothing leaks across sessions.
                 const reassembler = new MessageReassembler();
-                this._dc.onmessage = (ev) => {
+                ch.onmessage = (ev) => {
                     const msg = reassembler.accept(JSON.parse(ev.data));
                     if (msg) this._handleRobotMessage(msg);
                 };
@@ -1106,6 +1129,92 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
         }
     }
 
+    /**
+     * Drive the robot from code running ON it (a JS app's robot module),
+     * through the daemon's loopback app link instead of WebRTC. The robot
+     * runtime calls this for you; every other method then works unchanged.
+     * There is no signaling, auth or media on this path, and the pose stream
+     * is always on (50 Hz).
+     */
+    async connectLocal(url: string): Promise<void> {
+        await this._openDirect(url, { hello: false, reconnect: false });
+    }
+
+    /**
+     * Drive a robot on the same network directly, with no WebRTC, central
+     * signaling, HF account or internet: the daemon's `/ws/client` speaks
+     * the data channel's protocol. Every control method then works as over
+     * WebRTC (commands, state, robot apps); video and audio don't come
+     * along. `url` is the daemon's `ws://<robot>:8000/ws/client`. A dropped
+     * link is re-dialled until it comes back or the session is stopped.
+     */
+    async connectLan(url: string): Promise<void> {
+        await this._openDirect(url, { hello: true, reconnect: true });
+    }
+
+    private async _openDirect(url: string, opts: { hello: boolean; reconnect: boolean }): Promise<void> {
+        if (this._dc) throw new Error('Already connected to a robot');
+        const reassembler = new MessageReassembler();
+        this._lastPoseSeq = null;
+        let channel: CommandChannel | null = null;
+        channel = await openLocalLink(url, {
+            onMessage: (text) => {
+                const msg = JSON.parse(text) as Record<string, unknown>;
+                if (typeof msg.seq === 'number' && msg.state) {
+                    if (this._lastPoseSeq !== null && msg.seq <= this._lastPoseSeq) return;
+                    this._lastPoseSeq = msg.seq;
+                    this._lastPoseFrameAt = Date.now();
+                    this._handleRobotMessage(msg, true);
+                    return;
+                }
+                const full = reassembler.accept(msg);
+                if (full) this._handleRobotMessage(full);
+            },
+            onClose: (reason) => {
+                // Our own teardown already let go of it.
+                if (!channel || this._dc !== channel) return;
+                this._pending.settleAll(new Error(`Robot link closed: ${reason}`));
+                this._dc = null;
+                this._dcOpen = false;
+                if (this._state === 'streaming') {
+                    this._state = 'disconnected';
+                    this._emit('sessionStopped', { reason: 'link_closed', message: reason });
+                }
+                if (opts.reconnect) this._redialDirect(url, opts, DIRECT_REDIAL_FIRST_MS);
+            },
+        });
+        this._dc = channel;
+        this._direct = true;
+        this._dcOpen = true;
+        this._selectedRobotId = 'local';
+        this._sessionId = 'local';
+        this._state = 'streaming';
+        this._sendCommand({ type: 'subscribe_pose' });
+        if (opts.hello) {
+            // As on a data channel: the reply says whether to send client_hello.
+            this._helloSent = false;
+            this._sendCommand({ type: 'get_version' });
+        }
+        this._emit('streaming', { sessionId: 'local', robotId: 'local' });
+    }
+
+    private _redialDirect(url: string, opts: { hello: boolean; reconnect: boolean }, delayMs: number): void {
+        this._directRedial = setTimeout(() => {
+            this._directRedial = null;
+            this._openDirect(url, opts).catch(() =>
+                this._redialDirect(url, opts, Math.min(delayMs * 2, DIRECT_REDIAL_MAX_MS)),
+            );
+        }, delayMs);
+    }
+
+    /** Forget a direct link (and its pending redial); true if there was one. */
+    private _dropDirect(): boolean {
+        if (this._directRedial) { clearTimeout(this._directRedial); this._directRedial = null; }
+        const direct = this._direct;
+        this._direct = false;
+        return direct;
+    }
+
     async stopSession(): Promise<void> {
         // A deliberate stop always wins over a pending auto-reconnect:
         // the in-flight dial attempt (if any) is rejected inside
@@ -1115,8 +1224,9 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
         this._updateProgressSubscribers.clear();
         this._outgoingAudioTrack = null;
 
+        const direct = this._dropDirect();
         const sessionId = this._closeTransport(new Error('Session stopped'));
-        if (sessionId) {
+        if (sessionId && !direct) {
             // A reason marks a deliberate hang-up: the robot ends the session
             // on it, whereas a reason-less endSession (central's own
             // eviction) is advisory while the peer link is live.
@@ -1140,8 +1250,9 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
         this._outgoingAudioTrack = null;
         this._clearSignalingRetry();
         this._signalingDown = false;
+        const direct = this._dropDirect();
         const sessionId = this._closeTransport(new Error('Disconnected'));
-        if (sessionId && this._token) {
+        if (sessionId && this._token && !direct) {
             void this._sendToServer({ type: 'endSession', sessionId, reason: 'client_disconnect' });
         }
 

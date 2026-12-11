@@ -1,7 +1,6 @@
 import asyncio
 import json
 import types
-from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from threading import Event
@@ -18,7 +17,6 @@ from reachy_mini.daemon.app.startup_app import (
     apply_startup_app,
     arm_startup_app_at_boot,
     ensure_startup_app_installed,
-    make_startup_app_launcher,
     rearm_startup_app_watcher,
     start_startup_app,
     start_startup_app_if_idle,
@@ -80,7 +78,6 @@ class StubBackend:
         self.wake_up_forces: list[bool] = []
         self.played_sounds: list[str] = []
         self.goto_target_calls = 0
-        self.on_wake_up_callback: Callable[[], None] | None = None
 
     def get_present_antenna_joint_positions(self) -> list[float]:
         return self.present
@@ -94,14 +91,9 @@ class StubBackend:
     def is_awake_at_init_pose(self) -> bool:
         return self.motor_control_mode == MotorControlMode.Enabled and self.at_init_pose
 
-    def set_on_wake_up_callback(self, callback: Callable[[], None]) -> None:
-        self.on_wake_up_callback = callback
-
     async def wake_up(self, *, force: bool = False) -> None:
         self.wake_up_calls += 1
         self.wake_up_forces.append(force)
-        if self.on_wake_up_callback is not None:
-            self.on_wake_up_callback()
 
     def play_sound(self, sound_file: str) -> None:
         self.played_sounds.append(sound_file)
@@ -228,24 +220,6 @@ async def test_antenna_touch_wakes_sleeping_robot_before_starting_app() -> None:
     assert daemon.backend.wake_up_forces == [True]
     assert daemon.backend.played_sounds == []
     assert daemon.backend.goto_target_calls == 0
-    assert mgr.started == ["foo"]
-    assert mgr.evict_remote_values == [False]
-
-
-@pytest.mark.asyncio
-async def test_antenna_touch_wake_does_not_duplicate_startup_callback() -> None:
-    mgr = StubAppManager(installed=["foo"], catalog=[])
-    daemon = StubDaemon()
-    daemon.backend.motor_control_mode = MotorControlMode.Disabled
-    daemon.backend.on_wake_up_callback = make_startup_app_launcher(
-        mgr,
-        "foo",  # type: ignore[arg-type]
-    )
-
-    assert await wake_or_start_startup_app_if_idle(mgr, daemon, "foo") is True  # type: ignore[arg-type]
-
-    assert daemon.backend.wake_up_calls == 1
-    assert mgr.start_attempts == ["foo"]
     assert mgr.started == ["foo"]
     assert mgr.evict_remote_values == [False]
 
@@ -456,20 +430,6 @@ async def test_start_failure_is_swallowed() -> None:
     await start_startup_app(mgr, "foo")  # must not raise  # type: ignore[arg-type]
 
 
-@pytest.mark.asyncio
-async def test_launcher_starts_app_once_across_multiple_wakes() -> None:
-    mgr = StubAppManager(installed=["foo"], catalog=[])
-    launch = make_startup_app_launcher(mgr, "foo")  # type: ignore[arg-type]
-
-    # Simulate several wake-ups; only the first should launch the app.
-    launch()
-    launch()
-    launch()
-    await asyncio.sleep(0)  # let the scheduled task(s) run
-
-    assert mgr.started == ["foo"]
-
-
 @pytest.fixture
 def config_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """Point the startup-app config at a temp file."""
@@ -550,18 +510,17 @@ async def test_set_startup_app_endpoint_clears_with_null(config_file: Path) -> N
 
 
 @pytest.mark.asyncio
-async def test_rearm_arms_watcher_and_wake_hook_for_installed_app() -> None:
+async def test_rearm_arms_watcher_for_installed_app() -> None:
     mgr = StubAppManager(installed=["foo"], catalog=[])
     daemon = StubDaemon()
 
     task = await rearm_startup_app_watcher(mgr, daemon, "foo", None)  # type: ignore[arg-type]
     try:
-        assert task is not None
-        # The one-shot wake launcher is re-set and starts the new app on wake.
-        assert daemon.backend.on_wake_up_callback is not None
+        assert task is not None and not task.done()
+        # Arming starts nothing: only a touch (or boot) does.
         await daemon.backend.wake_up()
         await asyncio.sleep(0)
-        assert mgr.started == ["foo"]
+        assert mgr.started == []
     finally:
         if task is not None:
             task.cancel()
@@ -587,7 +546,7 @@ async def test_rearm_cancels_previous_watcher() -> None:
 
 
 @pytest.mark.asyncio
-async def test_rearm_with_none_cancels_and_neutralizes_wake_hook() -> None:
+async def test_rearm_with_none_cancels_the_watcher() -> None:
     mgr = StubAppManager(installed=["foo"], catalog=[])
     daemon = StubDaemon()
 
@@ -596,10 +555,6 @@ async def test_rearm_with_none_cancels_and_neutralizes_wake_hook() -> None:
 
     assert cleared is None
     assert first is not None and first.cancelled()
-    # A later wake must not start anything after the startup app is cleared.
-    await daemon.backend.wake_up()
-    await asyncio.sleep(0)
-    assert mgr.started == []
 
 
 @pytest.mark.asyncio
@@ -628,16 +583,18 @@ def test_commanded_motion_false_when_sample_missing() -> None:
 
 
 @pytest.mark.asyncio
-async def test_remove_app_clears_startup_app(
+async def test_remove_app_forgets_the_startup_app(
     config_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Forgotten, not turned off: a reinstall of the conversation app defaults again."""
     startup_app_config.set_startup_app("foo")
+    startup_app_config.set_startup_app_triggers(["boot"])
     monkeypatch.setattr(apps_router.bg_job_register, "run_command", lambda *a, **k: "j1")
     request = _stub_request(StubDaemon())
     await apps_router.remove_app(
         "foo", request, StubAppManager(installed=["foo"], catalog=[])  # type: ignore[arg-type]
     )
-    assert startup_app_config.get_startup_app() is None
+    assert json.loads(config_file.read_text()) == {}
     assert request.app.state.daemon.startup_app_watcher_task is None  # type: ignore[attr-defined]
 
 
@@ -669,8 +626,11 @@ async def test_relay_sets_and_clears_the_startup_app(config_file: Path) -> None:
     relay = JsonRpcRelay(mgr, broadcast=lambda _: None, daemon=daemon)  # type: ignore[arg-type]
 
     reply = await _rpc(relay, "apps.set_startup", {"name": "foo"})
-    assert reply["result"] == {"name": "foo"}
-    assert (await _rpc(relay, "apps.get_startup", {}))["result"] == {"name": "foo"}
+    assert reply["result"] == {"name": "foo", "triggers": ["boot", "antenna"]}
+    assert (await _rpc(relay, "apps.get_startup", {}))["result"] == {
+        "name": "foo",
+        "triggers": ["boot", "antenna"],
+    }
     assert daemon.startup_app_watcher_task is not None
 
     reply = await _rpc(relay, "apps.set_startup", {"name": "nope"})
@@ -678,7 +638,7 @@ async def test_relay_sets_and_clears_the_startup_app(config_file: Path) -> None:
     assert startup_app_config.get_startup_app() == "foo"
 
     reply = await _rpc(relay, "apps.set_startup", {"name": None})
-    assert reply["result"] == {"name": None}
+    assert reply["result"] == {"name": None, "triggers": ["boot", "antenna"]}
     assert startup_app_config.get_startup_app() is None
     assert daemon.startup_app_watcher_task is None
 
@@ -699,7 +659,7 @@ async def test_relay_set_startup_requires_the_name_key(config_file: Path) -> Non
 async def test_relay_remove_clears_the_startup_app(
     config_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """apps.remove of the startup app clears it first, like the REST route."""
+    """apps.remove of the startup app forgets it first, like the REST route."""
     daemon = StubDaemon()
     mgr = StubAppManager(installed=["foo"], catalog=[])
     mgr.current_app = None  # type: ignore[attr-defined]
@@ -712,7 +672,7 @@ async def test_relay_remove_clears_the_startup_app(
 
     reply = await _rpc(relay, "apps.remove", {"name": "foo"})
     assert reply["result"] == {"job_id": "j1"}
-    assert startup_app_config.get_startup_app() is None
+    assert json.loads(config_file.read_text()) == {}
     assert daemon.startup_app_watcher_task is None
 
 
@@ -784,3 +744,187 @@ async def test_boot_keeps_a_startup_app_change_made_during_start(
     finally:
         if armed is not None:
             armed.cancel()
+
+
+async def _cancel(task: asyncio.Task[None] | None) -> None:
+    if task is not None:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+def test_config_triggers_default_to_boot_and_antenna_and_clear_with_the_app(
+    config_file: Path,
+) -> None:
+    assert startup_app_config.get_startup_app_triggers() == ["boot", "antenna"]
+    startup_app_config.set_startup_app("foo")
+    startup_app_config.set_startup_app_triggers(["antenna", "boot", "boot"])
+    assert startup_app_config.get_startup_app_triggers() == ["boot", "antenna"]
+    startup_app_config.set_startup_app("bar")  # changing the app keeps them
+    assert startup_app_config.get_startup_app_triggers() == ["boot", "antenna"]
+    startup_app_config.set_startup_app_triggers([])
+    assert startup_app_config.get_startup_app_triggers() == []
+    startup_app_config.set_startup_app(None)
+    assert "startup_app_triggers" not in json.loads(config_file.read_text())
+
+
+@pytest.mark.parametrize("value", ["boot", ["boot", "clap"], [1]])
+def test_config_malformed_triggers_read_as_the_default(
+    config_file: Path, value: object
+) -> None:
+    config_file.write_text(json.dumps({"startup_app_triggers": value}))
+    assert startup_app_config.get_startup_app_triggers() == ["boot", "antenna"]
+
+
+@pytest.mark.asyncio
+async def test_boot_trigger_starts_the_app_asleep(config_file: Path) -> None:
+    startup_app_config.set_startup_app("foo")
+    startup_app_config.set_startup_app_triggers(["boot"])
+    daemon = StubDaemon()
+    mgr = StubAppManager(installed=["foo"], catalog=[])
+
+    await arm_startup_app_at_boot(mgr, daemon, "foo")  # type: ignore[arg-type]
+    await asyncio.sleep(0)
+
+    assert mgr.started == ["foo"]
+    assert daemon.backend.wake_up_calls == 0  # still asleep
+    # Yields to a remote session holding the robot, as an antenna touch does.
+    assert mgr.evict_remote_values == [False]
+    assert daemon.startup_app_watcher_task is None  # no antenna trigger
+
+
+@pytest.mark.asyncio
+async def test_triggers_never_chosen_start_at_boot_and_arm_the_antenna(
+    config_file: Path,
+) -> None:
+    """The desktop app sends none: its "launch on startup" starts at boot."""
+    startup_app_config.set_startup_app("foo")
+    daemon = StubDaemon()
+    mgr = StubAppManager(installed=["foo"], catalog=[])
+
+    await arm_startup_app_at_boot(mgr, daemon, "foo")  # type: ignore[arg-type]
+    try:
+        await asyncio.sleep(0)
+        assert mgr.started == ["foo"]
+        assert daemon.startup_app_watcher_task is not None
+    finally:
+        await _cancel(daemon.startup_app_watcher_task)
+
+
+@pytest.mark.asyncio
+async def test_wake_word_trigger_does_nothing_yet(config_file: Path) -> None:
+    startup_app_config.set_startup_app("foo")
+    startup_app_config.set_startup_app_triggers(["wake_word"])
+    daemon = StubDaemon()
+    mgr = StubAppManager(installed=["foo"], catalog=[])
+
+    await arm_startup_app_at_boot(mgr, daemon, "foo")  # type: ignore[arg-type]
+    await asyncio.sleep(0)
+
+    assert mgr.start_attempts == []
+    assert daemon.startup_app_watcher_task is None
+
+
+@pytest.mark.asyncio
+async def test_boot_trigger_set_during_start_still_starts_the_app(
+    config_file: Path,
+) -> None:
+    """A client re-setting it during start() armed the watcher; boot still starts it."""
+    startup_app_config.set_startup_app("foo")  # what boot read
+    daemon = StubDaemon()
+    mgr = StubAppManager(installed=["foo"], catalog=[])
+    await apply_startup_app(mgr, daemon, "foo", ["boot", "antenna"])  # mid start()
+    armed = daemon.startup_app_watcher_task
+
+    await arm_startup_app_at_boot(mgr, daemon, "foo")  # type: ignore[arg-type]
+    try:
+        await asyncio.sleep(0)
+        assert mgr.started == ["foo"]
+        assert daemon.startup_app_watcher_task is armed
+    finally:
+        await _cancel(armed)
+
+
+@pytest.mark.asyncio
+async def test_dropping_the_antenna_trigger_disarms_the_watcher_live(
+    config_file: Path,
+) -> None:
+    daemon = StubDaemon()
+    mgr = StubAppManager(installed=["foo"], catalog=[])
+    await apply_startup_app(mgr, daemon, "foo")  # default: antenna
+    armed = daemon.startup_app_watcher_task
+    assert armed is not None
+
+    await apply_startup_app(mgr, daemon, "foo", ["boot"])
+    assert armed.cancelled()
+    assert daemon.startup_app_watcher_task is None
+
+    await apply_startup_app(mgr, daemon, "foo", ["boot", "antenna"])
+    try:
+        assert daemon.startup_app_watcher_task is not None
+        assert mgr.start_attempts == []  # "boot" waits for the next daemon start
+    finally:
+        await _cancel(daemon.startup_app_watcher_task)
+
+
+@pytest.mark.asyncio
+async def test_set_startup_app_endpoint_sets_triggers_and_keeps_them_when_omitted(
+    config_file: Path,
+) -> None:
+    mgr = StubAppManager(installed=["foo", "bar"], catalog=[])
+    request = _stub_request(StubDaemon())
+    daemon = request.app.state.daemon  # type: ignore[attr-defined]
+    try:
+        result = await apps_router.set_startup_app(
+            apps_router.StartupApp(startup_app="foo", triggers=["boot"]), request, mgr  # type: ignore[arg-type]
+        )
+        assert result.triggers == ["boot"]
+        assert (await apps_router.get_startup_app()).triggers == ["boot"]
+
+        # A client that only knows startup_app does not change them.
+        result = await apps_router.set_startup_app(
+            apps_router.StartupApp(startup_app="foo"), request, mgr  # type: ignore[arg-type]
+        )
+        assert result.triggers == ["boot"]
+
+        # Another app from such a client (the desktop app) gets the default
+        # ones, not those chosen for the previous app.
+        result = await apps_router.set_startup_app(
+            apps_router.StartupApp(startup_app="bar"), request, mgr  # type: ignore[arg-type]
+        )
+        assert result.triggers == ["boot", "antenna"]
+
+        result = await apps_router.set_startup_app(
+            apps_router.StartupApp(startup_app=None), request, mgr  # type: ignore[arg-type]
+        )
+        assert result.startup_app is None
+        assert result.triggers == ["boot", "antenna"]
+    finally:
+        await _cancel(daemon.startup_app_watcher_task)
+
+
+def test_set_startup_app_endpoint_rejects_an_unknown_trigger() -> None:
+    with pytest.raises(ValueError):
+        apps_router.StartupApp(startup_app="foo", triggers=["clap"])  # type: ignore[list-item]
+
+
+@pytest.mark.asyncio
+async def test_relay_sets_the_triggers(config_file: Path) -> None:
+    daemon = StubDaemon()
+    mgr = StubAppManager(installed=["foo"], catalog=[])
+    relay = JsonRpcRelay(mgr, broadcast=lambda _: None, daemon=daemon)  # type: ignore[arg-type]
+    try:
+        params = {"name": "foo", "triggers": ["antenna", "boot"]}
+        reply = await _rpc(relay, "apps.set_startup", params)
+        assert reply["result"] == {"name": "foo", "triggers": ["boot", "antenna"]}
+        assert (await _rpc(relay, "apps.get_startup", {}))["result"] == {
+            "name": "foo",
+            "triggers": ["boot", "antenna"],
+        }
+
+        for bad in ("boot", ["clap"], [None]):
+            reply = await _rpc(relay, "apps.set_startup", {"name": "foo", "triggers": bad})
+            assert reply["error"]["data"]["reason"] == "invalid_params"
+        assert startup_app_config.get_startup_app_triggers() == ["boot", "antenna"]
+    finally:
+        await _cancel(daemon.startup_app_watcher_task)

@@ -225,3 +225,111 @@ def test_ws_dns_rebinding_host_rejected(client):
         with client().websocket_connect("/ws", headers=headers):
             pass
     assert exc_info.value.code == 1008
+
+
+# -- installed JS apps' pages ------------------------------------------------
+# The robot serves them from its own private address: code from a Space, not
+# the local user. They get /ws/client, and nothing else.
+
+_PAGE = "http://192.168.1.95:8101"
+
+
+@pytest.fixture
+def pages(monkeypatch, tmp_path):
+    """Two app pages handed out on this machine: ports 8100 and 8101."""
+    from reachy_mini.apps import js_installed
+
+    (tmp_path / "ports.json").write_text('{"last": 8101}')
+    monkeypatch.setattr(js_installed, "default_root", lambda: tmp_path)
+
+    app = FastAPI()
+
+    @app.post("/write")
+    async def write() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/read")
+    async def read() -> dict[str, str]:
+        return {"status": "ok"}
+
+    for path in ("/ws", "/ws/client"):
+
+        @app.websocket(path)
+        async def ws(websocket: WebSocket) -> None:
+            await websocket.accept()
+            await websocket.send_text("connected")
+            await websocket.close()
+
+    app.add_middleware(LocalNetworkGuardMiddleware, app_page_paths={"/ws/client"})
+    return TestClient(app, base_url="http://192.168.1.95:8000")
+
+
+@pytest.mark.parametrize("method", ["get", "post"])
+def test_an_app_page_reaches_no_endpoint(pages, method):
+    """Not even a read: on Lite/desktop CORS would let it read the answer."""
+    resp = getattr(pages, method)(
+        "/write" if method == "post" else "/read", headers={"origin": _PAGE}
+    )
+    assert resp.status_code == 403
+    assert resp.json() == {"detail": "Not open to an app's page"}
+
+
+def test_an_app_page_opens_only_the_client_websocket(pages):
+    headers = {**_WS_LOCAL_HOST, "origin": _PAGE}
+    with pages.websocket_connect("/ws/client", headers=headers) as ws:
+        assert ws.receive_text() == "connected"
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with pages.websocket_connect("/ws", headers=headers):
+            pass
+    assert exc_info.value.code == 1008
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://reachy-mini.local:8100",  # the same page under another name
+        "http://127.0.0.1:8100",  # Lite / desktop
+    ],
+)
+def test_an_app_page_is_one_by_its_port(pages, origin):
+    assert pages.post("/write", headers={"origin": origin}).status_code == 403
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://evil.example:8100",  # a website on a page's port
+        "http://8.8.8.8:8101",  # a public address on a page's port
+    ],
+)
+def test_a_website_on_a_page_port_is_not_an_app_page(pages, origin):
+    """The port names the app, but only on the robot's own network."""
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with pages.websocket_connect(
+            "/ws/client", headers={**_WS_LOCAL_HOST, "origin": origin}
+        ):
+            pass
+    assert exc_info.value.code == 1008
+    resp = pages.post("/write", headers={"origin": origin})
+    assert resp.status_code == 403
+    assert resp.json() == {"detail": "Cross-origin request rejected"}
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://192.168.1.95:8102",  # never handed out
+        "http://192.168.1.95:8000",  # the dashboard
+        "https://192.168.1.95:8101",  # a page is served over http only
+    ],
+)
+def test_other_local_origins_are_not_app_pages(pages, origin):
+    assert pages.post("/write", headers={"origin": origin}).status_code == 200
+
+
+def test_python_apps_do_not_trust_an_app_page(pages):
+    """Their settings pages and /rpc check origins with is_trusted_origin."""
+    from reachy_mini.daemon.app.middleware import is_trusted_origin
+
+    assert not is_trusted_origin(_PAGE)
+    assert is_trusted_origin("http://192.168.1.95:8042")

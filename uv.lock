@@ -841,6 +841,19 @@ wheels = [
 ]
 
 [[package]]
+name = "deno"
+version = "2.9.8"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/71/b9/695b7c6b1f8bf31a83a403b785f9f31a8354c08796acb3a5e387c2813954/deno-2.9.8.tar.gz", hash = "sha256:f050f14d259f1e6f39a86aa8dd85f787df2311fc8ceb0be57485a127567ae137", size = 8168, upload-time = "2026-10-21T15:32:03.155Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4d/b1/ed2631d14362b442854a14efc5e3ac1b3422e6544734b2d746114f874acf/deno-2.9.8-py3-none-macosx_10_12_x86_64.whl", hash = "sha256:338245af268724ae55ebebdb81270a0553b665affde8bdd80b01b8f1c07c7163", size = 42807330, upload-time = "2026-10-21T15:31:44.653Z" },
+    { url = "https://files.pythonhosted.org/packages/67/d7/78ae96540972c31d5787ab454af58a30a52ec35984bc4143b19f4175707d/deno-2.9.8-py3-none-macosx_11_0_arm64.whl", hash = "sha256:b82eac91d3e3f6fe37d94a12f833550e05029274cb9020b1e3f0f61e1678dc24", size = 38783813, upload-time = "2026-10-21T15:31:48.542Z" },
+    { url = "https://files.pythonhosted.org/packages/0b/01/4a71078d8007c04f36b7306a0e9838e43a6e0c56d48f947040b779d469d1/deno-2.9.8-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:3e286918a36f436134336c5c6ef37dfe3a27f16ea22cd6af452ab7daa4ef1da4", size = 40125945, upload-time = "2026-10-21T15:31:52.352Z" },
+    { url = "https://files.pythonhosted.org/packages/76/21/16d41da4c0c1c966d85fbfc5af6e2ea5e55eb9aadce00b82810875fe11d0/deno-2.9.8-py3-none-manylinux_2_27_x86_64.whl", hash = "sha256:b1d1318e7deda8efd593aefa8b565a827fe71cf83aeff09d3a5ceb047444ca18", size = 41964284, upload-time = "2026-10-21T15:31:56.477Z" },
+    { url = "https://files.pythonhosted.org/packages/fb/42/07b0f91b0962869218653e32a85aebf22fc359a146d8c032623994b9457f/deno-2.9.8-py3-none-win_amd64.whl", hash = "sha256:60dd97e612b8bab67c8080712646a821071e3809909489f853763cea19617700", size = 41825460, upload-time = "2026-10-21T15:32:00.7Z" },
+]
+
+[[package]]
 name = "distlib"
 version = "0.4.4"
 source = { registry = "https://pypi.org/simple" }
@@ -3290,6 +3303,7 @@ all = [
     { name = "av" },
     { name = "cryptography" },
     { name = "cv2-enumerate-cameras" },
+    { name = "deno" },
     { name = "gpiozero", marker = "sys_platform == 'linux'" },
     { name = "gradio-client" },
     { name = "lgpio", marker = "sys_platform == 'linux'" },
@@ -3315,6 +3329,9 @@ examples = [
     { name = "pynput" },
     { name = "soundfile" },
 ]
+js-apps = [
+    { name = "deno" },
+]
 mujoco = [
     { name = "mujoco" },
 ]
@@ -3331,6 +3348,7 @@ rerun = [
 ]
 wireless-version = [
     { name = "cryptography" },
+    { name = "deno" },
     { name = "gpiozero", marker = "sys_platform == 'linux'" },
     { name = "lgpio", marker = "sys_platform == 'linux'" },
     { name = "nmcli", marker = "sys_platform == 'linux'" },
@@ -3360,6 +3378,7 @@ requires-dist = [
     { name = "cryptography", marker = "extra == 'wireless-version'", specifier = ">=42.0" },
     { name = "cv2-enumerate-cameras", marker = "extra == 'examples'", specifier = ">=1.2.1" },
     { name = "cv2-enumerate-cameras", marker = "extra == 'opencv'", specifier = ">=1.2.1" },
+    { name = "deno", marker = "extra == 'js-apps'", specifier = ">=2.9.7,<3" },
     { name = "fastapi" },
     { name = "gpiozero", marker = "sys_platform == 'linux' and extra == 'wireless-version'", specifier = ">=2.0.0" },
     { name = "gradio-client", marker = "extra == 'examples'" },
@@ -3391,6 +3410,7 @@ requires-dist = [
     { name = "questionary" },
     { name = "reachy-mini", extras = ["central-consumer"], marker = "extra == 'all'" },
     { name = "reachy-mini", extras = ["examples"], marker = "extra == 'all'" },
+    { name = "reachy-mini", extras = ["js-apps"], marker = "extra == 'wireless-version'" },
     { name = "reachy-mini", extras = ["mujoco"], marker = "extra == 'all'" },
     { name = "reachy-mini", extras = ["opencv"], marker = "extra == 'all'" },
     { name = "reachy-mini", extras = ["placo-kinematics"], marker = "extra == 'all'" },
@@ -3411,7 +3431,7 @@ requires-dist = [
     { name = "winnie-nfc", specifier = ">=1.1.0" },
     { name = "zeroconf", specifier = ">=0.149.7,<1" },
 ]
-provides-extras = ["examples", "mujoco", "placo-kinematics", "rerun", "wireless-version", "opencv", "central-consumer", "all"]
+provides-extras = ["examples", "mujoco", "placo-kinematics", "rerun", "js-apps", "wireless-version", "opencv", "central-consumer", "all"]
 
 [package.metadata.requires-dev]
 dev = [

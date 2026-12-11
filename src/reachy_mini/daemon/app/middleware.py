@@ -158,6 +158,14 @@ def _is_local_name(host: str) -> bool:
     return host in _LOCAL_HOSTNAMES or host.endswith(".local")
 
 
+def _is_local_origin_host(host: str) -> bool:
+    """Tell whether a host is on the robot's own network (local name, private IP)."""
+    if _is_local_name(host):
+        return True
+    ip = _parse_ip(host)
+    return ip is not None and (ip.is_loopback or ip.is_private or ip.is_link_local)
+
+
 def is_trusted_host(host: str | None) -> bool:
     """Check a request ``Host`` header hostname.
 
@@ -170,6 +178,30 @@ def is_trusted_host(host: str | None) -> bool:
     if _parse_ip(host) is not None:
         return True
     return _is_local_name(host)
+
+
+def is_app_page_origin(origin: str) -> bool:
+    """Check whether ``origin`` is the page of a JS app installed here.
+
+    The robot serves each installed JS app's page from its own address, on a
+    port of the app's own (see ``reachy_mini.apps.js_sites``): code from the
+    app's Space, at a private-network origin, which is not the local user.
+    The port names the app; the host only has to be local, as the page may be
+    reached under any of the robot's addresses or names. A website on the same
+    port is not an app's page: it is refused like any other site.
+    """
+    try:
+        parts = urlsplit(origin)
+        port = parts.port
+    except ValueError:
+        return False
+    if parts.scheme != "http" or port is None:
+        return False
+    if not parts.hostname or not _is_local_origin_host(parts.hostname):
+        return False
+    from reachy_mini.apps.js_installed import page_ports
+
+    return port in page_ports()
 
 
 def is_trusted_origin(origin: str) -> bool:
@@ -189,15 +221,10 @@ def is_trusted_origin(origin: str) -> bool:
         return parts.hostname == "localhost"
     if parts.scheme not in ("http", "https"):
         return False
-    host = parts.hostname
-    if not host:
+    if is_app_page_origin(origin):
         return False
-    if _is_local_name(host):
-        return True
-    ip = _parse_ip(host)
-    if ip is not None:
-        return ip.is_loopback or ip.is_private or ip.is_link_local
-    return False
+    host = parts.hostname
+    return bool(host and _is_local_origin_host(host))
 
 
 class LocalNetworkGuardMiddleware:
@@ -220,14 +247,19 @@ class LocalNetworkGuardMiddleware:
     "safe" method: browsers apply no CORS to WebSockets, so a cross-site
     page would otherwise get read *and* write access to the WS endpoints.
 
+    The page of a JS app installed here (``is_app_page_origin``) runs the
+    app's own code: it reaches nothing but ``app_page_paths``, whatever the
+    method.
+
     Requests without an ``Origin`` header (curl, the Python SDK, native apps)
     pass untouched: this guards against browsers acting as confused deputies,
     not against direct LAN clients.
     """
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, app_page_paths: Iterable[str] = ()) -> None:
         """Wrap *app* with Host and Origin validation."""
         self.app = app
+        self.app_page_paths = frozenset(app_page_paths)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Validate the Host and Origin headers of HTTP and WebSocket requests."""
@@ -256,6 +288,13 @@ class LocalNetworkGuardMiddleware:
         host = _hostname_of(host_headers[0]) if host_headers else None
         if not is_trusted_host(host):
             await self._deny(scope, send, 400, "Untrusted Host header")
+            return
+
+        if origin is not None and is_app_page_origin(origin):
+            if scope.get("path") not in self.app_page_paths:
+                await self._deny(scope, send, 403, "Not open to an app's page")
+                return
+            await self.app(scope, receive, send)
             return
 
         # A WebSocket handshake is never "safe": the socket is readable

@@ -8,6 +8,9 @@
 - User asks for a web UI / game / visualizer / controller for the robot.
 - Anything that should be a shareable Hugging Face Space rather than an
   on-robot Python app. (For on-robot Python apps, use `create-app.md`.)
+- The app must also run on the robot by itself (a schedule, an idle
+  behaviour, the startup app): build it this way, then add a robot module
+  as in AGENTS.md, "Standalone JS apps: code that runs on the robot".
 
 This skill gets a working app to a deployed Space fast, for **any author
 profile**, by giving you one golden path, hard boundaries, a copy-paste
