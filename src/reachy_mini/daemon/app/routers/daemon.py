@@ -35,6 +35,7 @@ async def start_daemon(
         with busy_lock:
             await daemon.start(
                 sim=request.app.state.args.sim,
+                mockup_sim=request.app.state.args.mockup_sim,
                 serialport=request.app.state.args.serialport,
                 scene=request.app.state.args.scene,
                 wake_up_on_start=wake_up,
