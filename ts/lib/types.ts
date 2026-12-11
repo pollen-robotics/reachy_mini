@@ -571,10 +571,10 @@ export interface ReachyMiniInstance extends EventTarget {
      * Like `playRecordedMove()`, but resolves once the daemon acks the
      * dispatch, i.e. when the move was loaded and handed to the player.
      * `true` on success, `false` when the daemon couldn't load the move
-     * (unknown name, missing dataset), `null` on the fail-open timeout
-     * (`timeoutMs` defaults to 120 s: the ack may sit behind a cold
-     * dataset download). Rejects when the channel isn't open. `true`
-     * doesn't mean the robot is moving - see the implementation notes.
+     * (unknown name, missing dataset) or another move is running, `null` on
+     * the fail-open timeout (`timeoutMs` defaults to 120 s: the ack may sit
+     * behind a cold dataset download). Rejects when the channel isn't open.
+     * `true` doesn't mean the move finished - see the implementation notes.
      */
     playRecordedMoveAndWait(
         moveName: string,
