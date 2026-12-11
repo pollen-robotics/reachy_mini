@@ -73,6 +73,13 @@ It's probably a broken motor.
 First, try to update your robot to the latest software version, then reboot it. This will reflash your motors.
 If the issue persists, please contact support.
 
+**The body rotation is blocked or has hard spots:**
+
+If the body (base rotation, motor 10, "F") no longer turns over its full range, or you feel resistance at some angles when the robot is off:
+- With the power off, turn the body slowly by hand and note the angles where you feel resistance.
+- Check whether the cable running from the foot into motor 10 (ID10) binds at those angles. This is the first thing to check.
+- If the cable moves freely and the body is still blocked or hard to turn, the motor itself may be damaged: please contact support.
+
 **2. Some motors are not detected:**.
 
 ![Some_motors_missing](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/missing_motors.png)
