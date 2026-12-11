@@ -1,0 +1,1 @@
+{"id":"3fa575cf2c6aafa0c7bf7dc291823076.d41d8cd98f00b204e9800998ecf8427e","fullName":"tests.unit_tests.test_ws_server#test_imu_broadcast_schedules_nothing_when_every_client_is_muted","name":"test_imu_broadcast_schedules_nothing_when_every_client_is_muted","status":"passed","testResultsByEnv":{"default":"bafc37521cd6196bc640a329adad6edd"}}
