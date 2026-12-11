@@ -48,7 +48,7 @@ The returned frame is a numpy array with shape `(height, width, 3)` and data typ
 
 ### Head Tracking 👀
 
-The daemon can track the closest face and turn the head to follow it (aiming at the nose). Detection runs inside the daemon.
+The daemon can track the closest face and turn the head to follow it (aiming at the lower third of the face). Detection runs inside the daemon.
 
 ```python
 from reachy_mini import ReachyMini
@@ -74,6 +74,14 @@ with ReachyMini() as mini:
     quat_w, quat_x, quat_y, quat_z = imu_data["quaternion"] # (w, x, y, z)
     temperature = imu_data["temperature"] # (°C)
 
+```
+
+The first `mini.imu` read subscribes your app to the 50 Hz IMU stream (it waits up to 0.5 s for a first sample), and the stream stays on until the app disconnects. Use `mini.imu` when you read the IMU continuously. For an occasional reading, ask the daemon instead, which keeps the stream off:
+
+```python
+import requests
+
+imu_data = requests.get("http://localhost:8000/api/state/imu").json()  # None on a Lite
 ```
 
 
@@ -130,7 +138,7 @@ Choose the appropriate media backend based on your Reachy Mini version and requi
 
 > **💡 Tip:** For most setups, the backend is automatically selected based on whether you're running locally or remotely. No need to specify the `media_backend` value!
 
-> **💡 Tip:** The WebRTC backend requires GStreamer to be installed on the client machine. See [GStreamer Installation](gstreamer-installation.md). For now only Linux is fully supported as a remote client. Other platforms (Windows, macOS) will be supported in [future releases](https://github.com/pollen-robotics/reachy_mini/issues/572).
+> **💡 Tip:** The WebRTC backend requires GStreamer to be installed on the client machine. See [GStreamer Installation](gstreamer-installation.md). It ships as Python wheels on macOS and Windows, so it works out of the box there; Linux requires a manual installation.
 
 ## Recording Moves
 You can record a motion by moving the robot (compliant mode) or sending commands, and save it for later replay.

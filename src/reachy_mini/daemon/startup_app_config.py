@@ -8,6 +8,7 @@ be set over the REST API instead of only via a CLI flag.
 
 import json
 import logging
+import threading
 from pathlib import Path
 
 import platformdirs
@@ -18,6 +19,13 @@ _KEY = "startup_app"
 _EQ_KEY = "speaker_eq_gains"
 _TURN_KEY = "turn_enabled"
 _FIRST_WAKE_UP_KEY = "first_wake_up_completed"
+_TELEMETRY_KEY = "telemetry_enabled"
+_NFC_KEY = "nfc_enabled"
+_WEBRTC_LATENCY_KEY = "webrtc_latency_ms"
+_LAST_BOOTED_VERSION_KEY = "last_booted_version"
+_WEBRTC_LATENCY_MAX_MS = 10_000
+# Serialises _update(), called from the event loop and from worker threads.
+_update_lock = threading.Lock()
 # equalizer-10bands accepts per-band gains in [-24, +12] dB.
 _EQ_GAIN_MIN, _EQ_GAIN_MAX = -24.0, 12.0
 
@@ -120,32 +128,110 @@ def get_turn_enabled() -> bool | None:
     return _get_bool(_TURN_KEY)
 
 
+def get_webrtc_latency_ms() -> int | None:
+    """Return the WebRTC receive jitter-buffer latency (ms), or None if unset/invalid.
+
+    Read by the SDK's WebRTC client, so it is the config file of the machine
+    receiving the stream (laptop, or the robot for on-robot apps).
+    """
+    config = _read()
+    if _WEBRTC_LATENCY_KEY not in config:
+        return None
+    value = config[_WEBRTC_LATENCY_KEY]
+    if (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and 0 <= value <= _WEBRTC_LATENCY_MAX_MS
+    ):
+        return value
+    logger.warning(
+        "Ignoring invalid '%s' in daemon config (need an integer in [0, %d] ms); "
+        "using the built-in default.",
+        _WEBRTC_LATENCY_KEY,
+        _WEBRTC_LATENCY_MAX_MS,
+    )
+    return None
+
+
 def _update(key: str, value: object | None) -> None:
     """Read-modify-write a single config key; `None` clears it.
 
     Other keys are preserved. May raise OSError on a write error; callers
     that must never raise (e.g. the daemon command loop) wrap it themselves.
     """
-    config = _read()
-    if value is None:
-        config.pop(key, None)
-    else:
-        config[key] = value
+    with _update_lock:
+        config = _read()
+        if value is None:
+            config.pop(key, None)
+        else:
+            config[key] = value
 
-    path = _config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # Write to a sibling then rename: a crash mid-write would otherwise
-    # truncate the file, and the next _update() rebuilds it from the empty
-    # dict _read() returns for unparseable JSON, dropping every other key.
-    tmp = path.with_suffix(".json.tmp")
-    with tmp.open("w") as f:
-        json.dump(config, f, indent=2)
-    tmp.replace(path)
+        path = _config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Write to a sibling then rename: a crash mid-write would otherwise
+        # truncate the file, and the next _update() rebuilds it from the empty
+        # dict _read() returns for unparseable JSON, dropping every other key.
+        tmp = path.with_suffix(".json.tmp")
+        with tmp.open("w") as f:
+            json.dump(config, f, indent=2)
+        tmp.replace(path)
+
+
+def get_telemetry_enabled() -> bool | None:
+    """Return whether anonymous telemetry is allowed, or None if unset.
+
+    Privacy-safe: an unparseable file or a non-boolean value counts as False,
+    so a typo made while opting out never turns telemetry on, and None (which
+    lets the caller write the default) only means the key is really absent.
+    """
+    try:
+        config = json.loads(_config_path().read_text())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return False
+    if not isinstance(config, dict):
+        return False
+    if _TELEMETRY_KEY not in config:
+        return None
+    value = config[_TELEMETRY_KEY]
+    return value if isinstance(value, bool) else False
+
+
+def set_telemetry_enabled(enabled: bool) -> None:
+    """Persist the telemetry choice. May raise OSError."""
+    _update(_TELEMETRY_KEY, bool(enabled))
 
 
 def set_startup_app(name: str | None) -> None:
     """Persist the startup app name; a falsy name clears it."""
     _update(_KEY, name if name else None)
+
+
+def get_last_booted_version() -> str | None:
+    """Return the daemon version that last finished its boot steps, or None."""
+    value = _read().get(_LAST_BOOTED_VERSION_KEY)
+    return value if isinstance(value, str) else None
+
+
+def set_last_booted_version(version: str) -> None:
+    """Persist the daemon version that just booted. May raise OSError."""
+    _update(_LAST_BOOTED_VERSION_KEY, version)
+
+
+def get_nfc_enabled() -> bool:
+    """Return whether the NFC reader is switched on (default: True)."""
+    return _get_bool(_NFC_KEY) is not False
+
+
+def set_nfc_enabled(enabled: bool) -> bool:
+    """Persist the NFC reader switch. Returns False on a write error."""
+    try:
+        _update(_NFC_KEY, bool(enabled))
+        return True
+    except OSError as e:
+        logger.warning(f"Could not persist the NFC reader switch: {e}")
+        return False
 
 
 def get_first_wake_up_completed() -> bool:

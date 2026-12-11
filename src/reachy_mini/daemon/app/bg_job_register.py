@@ -35,18 +35,28 @@ class JobHandler:
 
     uuid: str
     info: JobInfo
-    new_log_evt: dict[str, asyncio.Event]
+    new_log_evt: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Event]]
 
 
 register: dict[str, JobHandler] = {}
+
+
+JobListener = Callable[[str, JobInfo, str | None], None]
 
 
 def run_command(
     command: str,
     coro_func: Callable[..., Awaitable[None]],
     *args: Any,
+    on_event: JobListener | None = None,
 ) -> str:
-    """Start a background job, with a custom logger and return its job_id."""
+    """Start a background job, with a custom logger and return its job_id.
+
+    ``on_event(job_id, info, line)`` (optional) is called from the job thread
+    for every log line (``line`` set) and once more when the job ends
+    (``line=None``, ``info.status`` final). It must be thread-safe and must not
+    raise; the JSON-RPC relay uses it to push progress to remote clients.
+    """
     job_uuid = str(uuid.uuid4())
 
     jh = JobHandler(
@@ -58,14 +68,26 @@ def run_command(
 
     start_evt = threading.Event()
 
+    def notify(line: str | None) -> None:
+        if on_event is None:
+            return
+        try:
+            on_event(job_uuid, jh.info, line)
+        except Exception:
+            pass  # a listener failure must never break the job itself
+
     async def wrapper() -> None:
         jh.info.status = JobStatus.IN_PROGRESS
 
         class JobLogger(logging.Handler):
             def emit(self, record: logging.LogRecord) -> None:
-                jh.info.logs.append(self.format(record))
-                for ws in jh.new_log_evt.values():
-                    ws.set()
+                line = self.format(record)
+                jh.info.logs.append(line)
+                # Waiters live on another loop: Event.set() from this thread
+                # would not wake it. list(): waiters unregister concurrently.
+                for loop, evt in list(jh.new_log_evt.values()):
+                    loop.call_soon_threadsafe(evt.set)
+                notify(line)
 
         logger = logging.getLogger(f"logs_job_{job_uuid}")
         logger.setLevel(logging.INFO)
@@ -78,9 +100,15 @@ def run_command(
             await coro_func(*args, logger=logger)
             jh.info.status = JobStatus.DONE
             logger.info(f"Job '{command}' completed successfully")
-        except Exception as e:
+        except BaseException as e:
+            # BaseException too (cancellation, SystemExit): a job left
+            # IN_PROGRESS would block every later install as "busy".
             jh.info.status = JobStatus.FAILED
             logger.error(f"Job '{command}' failed with error: {e}")
+            if not isinstance(e, Exception):
+                notify(None)
+                raise
+        notify(None)
 
     t = threading.Thread(target=lambda: asyncio.run(wrapper()))
     t.start()
@@ -88,6 +116,19 @@ def run_command(
     start_evt.wait()
 
     return job_uuid
+
+
+APP_JOB_COMMANDS = frozenset({"install", "remove", "update"})
+
+
+def has_active_job() -> bool:
+    """Whether an app install/remove/update job is still pending or running."""
+    # list(): REST routes running on the threadpool may insert concurrently.
+    return any(
+        jh.info.command in APP_JOB_COMMANDS
+        and jh.info.status in (JobStatus.PENDING, JobStatus.IN_PROGRESS)
+        for jh in list(register.values())
+    )
 
 
 def get_info(job_id: str) -> JobInfo:
@@ -113,28 +154,32 @@ async def ws_poll_info(websocket: WebSocket, job_uuid: str) -> None:
     ws_uuid = str(uuid.uuid4())
     last_log_len = 0
 
+    evt = asyncio.Event()
+    evt.set()  # flush logs already emitted, incl. a job that ended before we joined
     try:
-        job.new_log_evt[ws_uuid] = asyncio.Event()
+        job.new_log_evt[ws_uuid] = (asyncio.get_running_loop(), evt)
 
         while True:
-            await job.new_log_evt[ws_uuid].wait()
-            job.new_log_evt[ws_uuid].clear()
+            await evt.wait()
+            evt.clear()
 
             new_logs = job.info.logs[last_log_len:]
+            # Read once: the job thread may flip it while we send.
+            status = job.info.status
 
             if new_logs:
                 for log_entry in new_logs:
                     await websocket.send_text(log_entry)
-                last_log_len = len(job.info.logs)
+                last_log_len += len(new_logs)
 
                 await websocket.send_text(
                     JobInfo(
                         command=job.info.command,
-                        status=job.info.status,
+                        status=status,
                         logs=new_logs,
                     ).model_dump_json()
                 )
-                if job.info.status in (JobStatus.DONE, JobStatus.FAILED):
+                if status in (JobStatus.DONE, JobStatus.FAILED):
                     break
     except WebSocketDisconnect:
         pass

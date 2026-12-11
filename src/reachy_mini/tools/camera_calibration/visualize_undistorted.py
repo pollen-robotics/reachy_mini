@@ -2,17 +2,16 @@
 """Visualize undistorted camera feed in real-time.
 
 This script:
-1. Lets you choose a camera resolution mode
-2. Loads the corresponding calibration file
-3. Shows live feed with original and undistorted views
-4. Press 's' to toggle between split view and full undistorted view
-5. Press 'q' to quit
+1. Uses the SDK's camera matrix and distortion, or a
+   calibration file from calibrate.py
+2. Shows live feed with original and undistorted views
+3. Press 's' to toggle between split view and full undistorted view
+4. Press 'q' to quit
 """
 
 import argparse
-import os
 import time
-from typing import Any, List, Optional, Tuple
+from typing import Any, Tuple
 
 import cv2
 import numpy as np
@@ -20,7 +19,6 @@ import numpy.typing as npt
 import yaml
 
 from reachy_mini import ReachyMini
-from reachy_mini.media.camera_constants import CameraResolution
 
 
 def load_calibration(
@@ -43,36 +41,14 @@ def load_calibration(
     return K, dist, (width, height)
 
 
-def get_resolution_enum_from_name(
-    name: str, available_resolutions: List[CameraResolution]
-) -> Optional[CameraResolution]:
-    """Get CameraResolution enum from resolution mode name."""
-    for res_enum in available_resolutions:
-        if res_enum.name == name:
-            return res_enum
-    return None
-
-
 def main() -> None:
     """Run the undistortion visualization."""
     parser = argparse.ArgumentParser(description="Visualize undistorted camera feed")
     parser.add_argument(
-        "--resolution",
-        type=str,
-        choices=[
-            "R3840x2592at30fps",
-            "R3840x2160at30fps",
-            "R3264x2448at30fps",
-            "R1920x1080at60fps",
-        ],
-        default=None,
-        help="Camera resolution mode to use",
-    )
-    parser.add_argument(
         "--calibration",
         type=str,
         default=None,
-        help="Path to calibration YAML file (auto-detected if not specified)",
+        help="Calibration YAML from calibrate.py (default: the SDK's K and D)",
     )
 
     args = parser.parse_args()
@@ -96,65 +72,23 @@ def main() -> None:
         print("ERROR: Could not access camera")
         return
 
-    available_resolutions = reachy_mini.media.camera.camera_specs.available_resolutions
-
-    # Select resolution
-    if args.resolution:
-        resolution_name = args.resolution
-        resolution_enum = get_resolution_enum_from_name(
-            resolution_name, available_resolutions
-        )
-        if resolution_enum is None:
-            print(f"ERROR: Resolution {resolution_name} not available")
-            return
-    else:
-        # Let user choose
-        print("\nAvailable resolutions:")
-        res_list = []
-        for i, res in enumerate(available_resolutions):
-            res_value = res.value
-            print(
-                f"  {i + 1}. {res.name} - {res_value[0]}x{res_value[1]} @ {res_value[2]}fps"
-            )
-            res_list.append(res)
-
-        choice = input("\nSelect resolution (1-{}): ".format(len(res_list)))
-        try:
-            idx = int(choice) - 1
-            resolution_enum = res_list[idx]
-            resolution_name = resolution_enum.name
-        except (ValueError, IndexError):
-            print("Invalid choice")
-            return
-
-    print(f"\nUsing resolution: {resolution_name}")
-
-    # Determine calibration file
     if args.calibration:
-        calib_file = args.calibration
+        print(f"Loading calibration from: {args.calibration}")
+        K, dist, (calib_width, calib_height) = load_calibration(args.calibration)
     else:
-        calib_file = f"calibration_{resolution_name}.yaml"
-
-    if not os.path.exists(calib_file):
-        print(f"ERROR: Calibration file not found: {calib_file}")
-        print("Run calibrate.py and scale_calibration.py first")
-        return
-
-    print(f"Loading calibration from: {calib_file}")
-    K, dist, (calib_width, calib_height) = load_calibration(calib_file)
+        camera = reachy_mini.media.camera
+        K_sdk, D_sdk = camera.K, camera.D
+        if K_sdk is None or D_sdk is None:
+            print("ERROR: The SDK has no calibration for this camera")
+            return
+        K, dist = K_sdk, D_sdk
+        calib_width, calib_height = camera.resolution
 
     print("\nCalibration parameters:")
     print(f"  Resolution: {calib_width}x{calib_height}")
     print(f"  fx={K[0, 0]:.2f}, fy={K[1, 1]:.2f}")
     print(f"  cx={K[0, 2]:.2f}, cy={K[1, 2]:.2f}")
     print(f"  Distortion coefficients: {len(dist)}")
-
-    # Set camera resolution
-    print(f"\nSetting camera to {resolution_name}...")
-    if reachy_mini.media.camera is not None:
-        reachy_mini.media.camera.close()
-        reachy_mini.media.camera.set_resolution(resolution_enum)
-        reachy_mini.media.camera.open()
 
     time.sleep(2)
 

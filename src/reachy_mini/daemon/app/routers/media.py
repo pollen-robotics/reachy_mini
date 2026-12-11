@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from ....media.gstreamer_utils import is_valid_audio_file
+from ...backend.abstract import NO_SUCH_SOUND
 from ...daemon import Daemon
 from ..dependencies import get_daemon
 
@@ -47,8 +48,15 @@ async def release_media(daemon: Daemon = Depends(get_daemon)) -> dict[str, str]:
 
 @router.post("/acquire")
 async def acquire_media(daemon: Daemon = Depends(get_daemon)) -> dict[str, str]:
-    """Re-acquire camera and audio hardware."""
-    await daemon.acquire_media()
+    """Re-acquire camera and audio hardware.
+
+    Also restarts a pipeline that stopped on its own (e.g. it could not open
+    the camera). Answers 500 when the pipeline does not start.
+    """
+    try:
+        await daemon.acquire_media()
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
     return {"status": "ok"}
 
 
@@ -56,7 +64,7 @@ async def acquire_media(daemon: Daemon = Depends(get_daemon)) -> dict[str, str]:
 async def media_status(daemon: Daemon = Depends(get_daemon)) -> dict[str, bool]:
     """Get the current media status."""
     return {
-        "available": not daemon.media_released and daemon._media_server is not None,
+        "available": daemon.media_available,
         "released": daemon.media_released,
         "no_media": daemon.no_media,
     }
@@ -85,6 +93,8 @@ async def play_sound(
     - An absolute path on the daemon's filesystem.
     - A filename relative to the built-in assets directory.
     - A filename previously uploaded to the sounds temp directory.
+
+    Answers 404 when the file is none of these.
     """
     backend = daemon.backend
     if backend is None or not backend.ready.is_set():
@@ -98,7 +108,12 @@ async def play_sound(
         if os.path.isfile(tmp_candidate):
             sound_file = tmp_candidate
 
-    backend.play_sound(sound_file)
+    try:
+        played = backend.play_sound(sound_file)
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+    if not played:
+        raise HTTPException(status_code=404, detail=NO_SUCH_SOUND)
     return {"status": "ok"}
 
 

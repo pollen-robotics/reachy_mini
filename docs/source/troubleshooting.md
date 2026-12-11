@@ -14,6 +14,8 @@ To restart your robot, press OFF, wait 5 seconds, then press ON. This simple pro
 
 **How to update the software:**
 
+- **If you are using the mobile app** (Wireless)
+  The app asks you to update when you connect to a robot with older software. If the robot isn't reachable, use **Update software** in the [Bluetooth tools](./platforms/mobile_app/bluetooth_tools.md).
 - **If you are using Reachy Mini Control**
   From the "⚙️" settings tab, "Check for updates". If an update is available, click on "Update now".
 - **If you are using a cloned repository**  
@@ -194,7 +196,7 @@ Be sure to unpack everything first. Some parts are pre-assembled (e.g the bottom
 
 Then, check the assembly guide's parts list to see if you really miss a part:
 If you are 100% sure you miss a part, please contact sales@pollen-robotics.com with a picture of all the parts you have and order number or invoice number.  
-You can also find [stl files](https://github.com/pollen-robotics/reachy_mini/tree/develop/src/reachy_mini/descriptions/reachy_mini/mjcf/assets) to print it by yourself in the meantime.
+You can also find [stl files](https://github.com/pollen-robotics/reachy_mini/tree/main/src/reachy_mini/descriptions/reachy_mini/mjcf/assets) to print it by yourself in the meantime.
 </details>
 
 
@@ -211,13 +213,18 @@ Instead:
 </details>
 
 <details>
-<summary><strong>Wireless Acces point doesn't show up - RPI doesn't boot</strong></summary>
+<summary><strong>Wireless Acces point doesn't show up - RPI doesn't boot (no hotspot, no Bluetooth, no motor sound)</strong></summary>
+This can happen even when the light on the base is on. First, make sure the 7V-5A power supply is plugged in.
+
 There is a switch on the board in the head that needs to be in a given position. And if it's not, the AP doesn't show. It's possible that this switch was moved during assembly or maybe even a factory mistake.
 Please check that the switch is on the "debug" and not on "download" position. See the picture below:
 
 ![switch_position](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/wireless_switch.png)
 
-If this switch is in the right position and you still can't see the AP, you may need to re-flash the Raspberry Pi's iso, following the [reflash the RPI Iso tutorial](/docs/source/platforms/reachy_mini/reflash_the_rpi_ISO.md).
+If this switch is in the right position and you still can't see the AP, look at the board in the head: are any of its LEDs lit?
+
+- **No LED lit:** the head board gets no power. Check the power cable running from the base up to the head: it can come loose in the base if the cables are routed too tightly. Reseat it.
+- **An LED is lit:** the board is powered, but the Raspberry Pi doesn't boot. You may need to re-flash the Raspberry Pi's iso, following the [reflash the RPI Iso tutorial](./platforms/reachy_mini/reflash_the_rpi_ISO.md).
 
 </details>
 
@@ -275,16 +282,42 @@ You do not need to install them.
 ## 🔌 Connection & Reachy Mini Control
 
 <details>
+<summary><strong>Can I use the mobile app with a Reachy Mini Lite?</strong></summary>
+
+Yes, through **Reachy Mini Control** running on the computer the Lite is plugged into. See [Using Reachy Mini Lite: from your phone](./platforms/reachy_mini_lite/usage.md#3-from-your-phone).
+
+If the Lite doesn't show up in the app, check that Reachy Mini Control is still running and connected to the robot, and that both apps are signed in with the same Hugging Face account.
+
+</details>
+
+<details>
 <summary><strong>How do I connect the robot to Wi-Fi?</strong></summary>
 
-See the [Reachy Mini Wireless guide](./platforms/reachy_mini/get_started.md) for detailed instructions on connecting to Wi-Fi.
+The easiest way is the mobile app: tap **Set up a new Reachy**, it connects the robot to Wi-Fi over Bluetooth. See [Mobile app: getting started](./platforms/mobile_app/get_started.md). To move an already set up robot to another network, use **Change Wi-Fi network** in the [Bluetooth tools](./platforms/mobile_app/bluetooth_tools.md).
+
+Without a phone, see the [Reachy Mini Wireless guide](./platforms/reachy_mini/get_started.md).
 
 </details>
 
 <details>
 <summary><strong>How do I reset the Wi-Fi hotspot?</strong></summary>
 
-If you need to reset the robot's Wi-Fi hotspot (for example, if you can't connect or want to change the network), follow the instructions in the [Wi-Fi Reset Guide](./platforms/reachy_mini/reset.md).
+If you need to reset the robot's Wi-Fi hotspot (for example, if you can't connect or want to change the network), the easiest way is the mobile app's [Bluetooth tools](./platforms/mobile_app/bluetooth_tools.md): **Switch to hotspot mode**, or **Forget all Wi-Fi networks** to make the robot drop every saved network.
+
+Without the mobile app, follow the [Wi-Fi Reset Guide](./platforms/reachy_mini/reset.md).
+
+</details>
+
+<details>
+<summary><strong>The Bluetooth PIN from the serial number label doesn't work</strong></summary>
+
+The PIN is the last 5 digits of the serial number. If hardware was replaced, the label may no longer match. Read the real serial number on the robot over SSH:
+
+```bash
+dfu-util -l
+```
+
+Use the `serial` field of the `Reachy Mini Audio DFU` lines, e.g. `serial="xxxxxxxx12345"` gives the PIN `12345`. Enter it in the mobile app's [Bluetooth tools](./platforms/mobile_app/bluetooth_tools.md), or see the [Wi-Fi Reset Guide](./platforms/reachy_mini/reset.md) for the other Bluetooth tools.
 
 </details>
 
@@ -357,6 +390,8 @@ Many conference and hotel WiFi networks enable **client isolation**, which preve
 
 Alternatively, use a USB-C-to-Ethernet adapter and an Ethernet cable to connect directly to the robot (Wireless version).
 
+**The robot joined such a network and is now unreachable** (it rejoins it at every boot and the `reachy-mini-ap` hotspot never comes back): use **Forget all Wi-Fi networks** in the mobile app's [Bluetooth tools](./platforms/mobile_app/bluetooth_tools.md), then set it up again on another network.
+
 </details>
 
 <details>
@@ -370,6 +405,62 @@ export HF_ENDPOINT=https://hf-mirror.com/
 ```
 
 Note that you may also need to use mirrors to reach services like PyPI and GitHub.
+
+</details>
+
+<details>
+<summary><strong>How to use Reachy Mini behind an HTTP proxy?</strong></summary>
+
+Reachy Mini honours the standard proxy environment variables for all of its
+outgoing HTTP(S) traffic — Hugging Face authentication, the app store listing,
+app installs and updates, and the WebRTC signaling server:
+
+```bash
+export HTTP_PROXY=http://proxy.example.com:3128
+export HTTPS_PROXY=http://proxy.example.com:3128
+export NO_PROXY=localhost,127.0.0.1,reachy-mini.local
+```
+
+Keep local addresses in `NO_PROXY` so the daemon API (used by Reachy Mini
+Control) and mDNS discovery stay reachable without going through the proxy.
+
+For the Wireless version the variables must be visible to the daemon service,
+not just to your shell. Add them to the unit and restart it:
+
+```bash
+sudo systemctl edit reachy-mini-daemon
+```
+
+Add the following, then save:
+
+```
+[Service]
+Environment="HTTP_PROXY=http://proxy.example.com:3128"
+Environment="HTTPS_PROXY=http://proxy.example.com:3128"
+Environment="NO_PROXY=localhost,127.0.0.1,reachy-mini.local"
+```
+
+```bash
+sudo systemctl restart reachy-mini-daemon
+```
+
+Known limitations:
+
+- Only unauthenticated HTTP proxies are covered by our tests. A proxy needing
+  credentials (`http://user:password@host:port`) is passed straight through to
+  the underlying client and is not exercised in CI.
+- SOCKS proxies are not supported, and proxy URLs must be plain
+  `http://` (HTTPS is tunnelled through them); an `https://` proxy URL is
+  ignored with a warning.
+- `ALL_PROXY` is not honoured — set `HTTP_PROXY` and `HTTPS_PROXY`
+  explicitly. (`requests`-based calls would fall back to `ALL_PROXY`, the
+  daemon's aiohttp calls never have.)
+- `~/.netrc` is never consulted for these calls: the proxy is resolved
+  explicitly per request, so a developer netrc cannot break or alter the
+  daemon's authenticated Hugging Face / central requests.
+- Apps run in their own processes and inherit the daemon environment, but an
+  app making its own network calls is responsible for honouring the proxy
+  itself.
 
 </details>
 
@@ -529,7 +620,7 @@ However, since it can be confusing, we will update those motions to avoid this c
 <details>
 <summary><strong>Can I modify the appearance (Skins/CAD)?</strong></summary>
 
-* **CAD:** The full STEP files havenot been released yet, but we plan to release them in the future. In the meantime, you can find some STL files in the [assets folder](/src/reachy_mini/descriptions/reachy_mini/mjcf/assets) of the repository.
+* **CAD:** The full STEP files havenot been released yet, but we plan to release them in the future. In the meantime, you can find some STL files in the [assets folder](https://github.com/pollen-robotics/reachy_mini/tree/main/src/reachy_mini/descriptions/reachy_mini/mjcf/assets) of the repository.
 * **Skins:** Yes, the community has created custom builds. Some "skin" STEP files have been shared on discord, on the channel ["Pimp my Reachy Mini"](https://discord.com/channels/519098054377340948/1453340883775651861).
 
 </details>
@@ -594,6 +685,8 @@ python -c "from my_app.main import MyApp"
 ```
 
 For more debugging tips (viewing logs, common pitfalls), see [Debugging Apps](./SDK/apps.md#debugging-apps).
+
+If *every* app fails the same way while head movements still work, check the camera rather than the app: see "The camera is not detected" below.
 
 </details>
 
@@ -841,6 +934,26 @@ Performance relies heavily on lighting conditions. Ensure the face is well-lit. 
 When running the [look_at example](https://huggingface.co/docs/reachy_mini/examples/look_at), it's easy to see whether the camera is focusing by putting your hand in front of it. If it isn't, the camera may be physically blocked. It is held to the black part by 4 screws — loosen them very slightly, about 1/8 of a turn.
 
 ![camera_focus](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/troubleshooting_screw_focus_camera.png)
+
+</details>
+
+<details>
+<summary><strong>The camera is not detected (and every app fails to start)</strong></summary>
+
+Head and body movements work, but every app fails to start, often with a refused connection rather than any error mentioning the camera. The daemon needs the camera at startup, so a camera that is not seen takes the whole media stack down with it.
+
+Check the camera ribbon cable first: that it is fully seated at both ends, and that it is the right way up. Same rule as the microphone cable — the blue side up, or the side with "Main Board" written on it up. Power the robot off before reseating it, then power it back on.
+
+To confirm on a Wireless:
+
+```bash
+rpicam-hello --list-cameras     # lists imx708_wide when the camera is seen
+dmesg | grep "camera module ID" # one line per detected sensor
+```
+
+A healthy robot prints something like `imx708 0-001a: camera module ID 0x0302`. If neither command reports a sensor, the camera is really not seen and the cable is the first suspect.
+
+> **💡 Note:** a `failed to read chip id 708, with error -5` line in `dmesg` is **normal** and not a symptom. The CM4 exposes two CSI ports and Reachy Mini only uses one, so the unused port always fails to probe at boot. Only the absence of a `camera module ID` line means the camera is missing.
 
 </details>
 

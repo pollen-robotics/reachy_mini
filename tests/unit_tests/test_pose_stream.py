@@ -17,6 +17,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 from reachy_mini.daemon.backend.mockup_sim.backend import MockupSimBackend
+from reachy_mini.daemon.commands import CommandServer
 from reachy_mini.io.protocol import (
     FaceTarget,
     MotorControlMode,
@@ -38,7 +39,7 @@ def test_subscribe_pose_delegates_to_media_server() -> None:
     backend._media_server = media
 
     responses: list[dict[str, Any]] = []
-    backend.process_command(
+    CommandServer(backend).process_command(
         SubscribePoseCmd(), send_response=responses.append, peer_id="peer-1"
     )
 
@@ -53,7 +54,7 @@ def test_unsubscribe_pose_delegates_to_media_server() -> None:
     backend._media_server = media
 
     responses: list[dict[str, Any]] = []
-    backend.process_command(
+    CommandServer(backend).process_command(
         UnsubscribePoseCmd(), send_response=responses.append, peer_id="peer-1"
     )
 
@@ -72,7 +73,7 @@ def test_subscribe_pose_without_peer_id_is_noop_but_acks() -> None:
     backend._media_server = media
 
     responses: list[dict[str, Any]] = []
-    backend.process_command(
+    CommandServer(backend).process_command(
         SubscribePoseCmd(), send_response=responses.append, peer_id=None
     )
 

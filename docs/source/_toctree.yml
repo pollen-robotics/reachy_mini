@@ -41,6 +41,20 @@
       title: Getting started
   title: Simulation
 - sections:
+    - local: platforms/mobile_app/get_started
+      title: Getting started
+    - local: platforms/mobile_app/first_wake_up
+      title: First wake-up
+    - local: platforms/mobile_app/using
+      title: Using the app
+    - local: platforms/mobile_app/bluetooth_tools
+      title: Bluetooth tools
+  title: Mobile app
+- sections:
+    - local: accessories/nfc_hats
+      title: NFC Hats
+  title: Accessories
+- sections:
     - local: SDK/readme
       title: SDK Overview
     - local: SDK/installation
@@ -67,6 +81,8 @@
       title: Cloud-Backend Consumer
     - local: SDK/gstreamer-installation
       title: GStreamer Installation
+    - local: SDK/telemetry
+      title: Telemetry
   title: Software guide
 - sections:
     - local: troubleshooting

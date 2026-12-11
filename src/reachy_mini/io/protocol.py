@@ -8,8 +8,10 @@ Client->Server command types:
     set_motor_mode, set_torque, get_motor_mode,
     set_gravity_compensation, set_automatic_body_yaw,
     get_state, get_version, get_imu, start_recording, stop_recording, append_record,
-    get_robot_name, set_robot_name, delete_hf_token,
+    get_robot_name, set_robot_name, delete_hf_token, get_telemetry, set_telemetry,
+    client_hello,
     subscribe_logs, unsubscribe_logs, subscribe_pose, unsubscribe_pose,
+    subscribe_imu, unsubscribe_imu,
     restart_daemon, start_update,
     upload_move_start, upload_move_chunk, upload_move_finish,
     upload_audio_start, upload_audio_chunk, upload_audio_finish,
@@ -108,6 +110,20 @@ class DoaSnapshot(BaseModel):
     speech_detected: bool
 
 
+class ImuData(BaseModel):
+    """IMU sensor reading (BMI088, wireless version only).
+
+    The payload half of :class:`ImuDataMsg`, reused wherever the reading
+    is carried without the legacy WS discriminator (state snapshots,
+    REST replies).
+    """
+
+    accelerometer: list[float]
+    gyroscope: list[float]
+    quaternion: list[float]
+    temperature: float
+
+
 class StateSnapshot(BaseModel):
     """Present-state snapshot sent to WebRTC clients.
 
@@ -131,6 +147,9 @@ class StateSnapshot(BaseModel):
     is_move_running: bool
     face_target: FaceTarget
     doa: Optional[DoaSnapshot] = None
+    # IMU reading (wireless version), or None on Lite/sim or when the
+    # backend cache has gone stale.
+    imu: Optional[ImuData] = None
 
 
 class PoseFrame(BaseModel):
@@ -440,6 +459,31 @@ class SetFirstWakeUpCmd(BaseModel):
     is_completed: bool = True
 
 
+# Anonymous telemetry choice. Remote counterpart of `GET/PUT /api/telemetry`
+# for clients that only reach the robot over the data channel.
+class GetTelemetryCmd(BaseModel):
+    """Query the telemetry choice."""
+
+    type: Literal["get_telemetry"] = "get_telemetry"
+
+
+class SetTelemetryCmd(BaseModel):
+    """Enable or disable telemetry. Disabling also forgets the robot id."""
+
+    type: Literal["set_telemetry"] = "set_telemetry"
+    enabled: bool
+
+
+class ClientHelloCmd(BaseModel):
+    """Identify the client to the anonymous telemetry, once per session."""
+
+    type: Literal["client_hello"] = "client_hello"
+    # Same format as the X-Reachy-Client header: "<type>/<version> (<os>)".
+    client: str = Field(..., max_length=64)
+    # Public Hugging Face Space id of the JS app, "private", or None.
+    app: Optional[str] = Field(None, max_length=200)
+
+
 class SetSpeechOffsetsCmd(BaseModel):
     """Set head-wobbler speech offsets (composed with target pose before IK)."""
 
@@ -515,6 +559,23 @@ class UnsubscribePoseCmd(BaseModel):
     """Stop the calling peer's pose stream. No-op if not subscribed."""
 
     type: Literal["unsubscribe_pose"] = "unsubscribe_pose"
+
+
+class SubscribeImuCmd(BaseModel):
+    """Resume the 50 Hz ``imu_data`` push on this ``/ws/sdk`` connection.
+
+    A ``/ws/sdk`` client gets ``imu_data`` by default (older SDKs rely on
+    it). The Python SDK sends ``unsubscribe_imu`` on connect and this on its
+    first ``mini.imu`` read. Idempotent. Ignored on the data channel.
+    """
+
+    type: Literal["subscribe_imu"] = "subscribe_imu"
+
+
+class UnsubscribeImuCmd(BaseModel):
+    """Stop the ``imu_data`` push on this ``/ws/sdk`` connection."""
+
+    type: Literal["unsubscribe_imu"] = "unsubscribe_imu"
 
 
 # XVF3800 audio-board configuration over the DataChannel.
@@ -944,10 +1005,15 @@ AnyCommand = Annotated[
     | DeleteHfTokenCmd
     | GetFirstWakeUpCmd
     | SetFirstWakeUpCmd
+    | GetTelemetryCmd
+    | SetTelemetryCmd
+    | ClientHelloCmd
     | SubscribeLogsCmd
     | UnsubscribeLogsCmd
     | SubscribePoseCmd
     | UnsubscribePoseCmd
+    | SubscribeImuCmd
+    | UnsubscribeImuCmd
     | RestartDaemonCmd
     | StartUpdateCmd
     | UploadMoveStartCmd
@@ -990,14 +1056,10 @@ class HeadPoseMsg(BaseModel):
     head_pose: list[list[float]]
 
 
-class ImuDataMsg(BaseModel):
+class ImuDataMsg(ImuData):
     """IMU sensor data (published at 50 Hz on wireless version)."""
 
     type: Literal["imu_data"] = "imu_data"
-    accelerometer: list[float]
-    gyroscope: list[float]
-    quaternion: list[float]
-    temperature: float
 
 
 class RecordedDataMsg(BaseModel):
@@ -1095,6 +1157,17 @@ class TaskRequest(BaseModel):
 
 AnyMessage = Annotated[AnyCommand | TaskRequest, Field(discriminator="type")]
 message_adapter: TypeAdapter[AnyMessage] = TypeAdapter(AnyMessage)
+
+
+MOVE_BUSY_ERROR = "a move is already running"
+
+
+class MoveBusyError(RuntimeError):
+    """A move was rejected because another move is already running.
+
+    Raised by the daemon's ``play_move`` and, client side, by
+    ``ReachyMini.goto_target`` when the daemon answers with this error.
+    """
 
 
 class TaskProgress(BaseModel):

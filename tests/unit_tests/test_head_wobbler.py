@@ -274,6 +274,53 @@ def test_wobbler_stop_cancels_pending(monkeypatch):  # noqa: D103
     assert received == []  # all canceled
 
 
+def _tone():
+    t = np.linspace(0, 1, SR, dtype=np.float32)
+    return (np.sin(2 * np.pi * 440 * t) * 0.5).astype(np.float32)
+
+
+def test_wobbler_stop_during_dsp_cancels_its_hops(monkeypatch):  # noqa: D103
+    from reachy_mini.motion.head_wobbler import HeadWobbler
+
+    schedule = _patch_glib_timeout(monkeypatch)
+    received: list[tuple[float, ...]] = []
+    wobbler = HeadWobbler(lambda o: received.append(o), sample_rate=SR)
+    real_feed = wobbler.sway.feed
+
+    def feed_then_stop(pcm):
+        out = real_feed(pcm)
+        wobbler.stop()  # e.g. stop_playing() on another thread
+        return out
+
+    monkeypatch.setattr(wobbler.sway, "feed", feed_then_stop)
+    wobbler.feed(_tone(), time.monotonic_ns() + 5_000_000_000)
+    received.clear()
+    for _delay, fn, args in schedule:
+        fn(*args)
+    assert received == []
+
+
+def test_wobbler_close_ignores_later_feeds(monkeypatch):  # noqa: D103
+    from reachy_mini.motion.head_wobbler import HeadWobbler
+
+    schedule = _patch_glib_timeout(monkeypatch)
+    wobbler = HeadWobbler(lambda o: None, sample_rate=SR)
+    wobbler.close()
+    wobbler.feed(_tone(), time.monotonic_ns() + 5_000_000_000)
+    assert schedule == []
+
+
+def test_wobbler_feeds_again_after_stop(monkeypatch):  # noqa: D103
+    """A sound effect ending (stop) must not mute wobbling for ongoing speech."""
+    from reachy_mini.motion.head_wobbler import HeadWobbler
+
+    schedule = _patch_glib_timeout(monkeypatch)
+    wobbler = HeadWobbler(lambda o: None, sample_rate=SR)
+    wobbler.stop()
+    wobbler.feed(_tone(), time.monotonic_ns() + 5_000_000_000)
+    assert schedule
+
+
 def test_wobbler_start_is_idempotent(monkeypatch):  # noqa: D103
     from reachy_mini.motion.head_wobbler import HeadWobbler
 
