@@ -73,6 +73,8 @@ It's probably a broken motor.
 First, try to update your robot to the latest software version, then reboot it. This will reflash your motors.
 If the issue persists, please contact support.
 
+If the head vibrates or moves jerkily during the idle breathing movement, see "The head shakes or vibrates during the idle breathing movement" in the [Troubleshooting & FAQ](../troubleshooting.md).
+
 **2. Some motors are not detected:**.
 
 ![Some_motors_missing](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/missing_motors.png)
