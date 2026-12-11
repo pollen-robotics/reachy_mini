@@ -116,7 +116,7 @@ app, with the same JSON-RPC calls:
 | `apps.start {name}` | Starts the installed module. Started by a client, a `session` app follows that client; started otherwise, it runs until stopped. A page-only app has nothing to start |
 | `apps.check_update` / `apps.update` | Compares with the Space's latest commit; an update fetches what the Space serves now, and keeps the installed version if that fails |
 | `apps.remove {name}` | Uninstalls it |
-| `apps.set_startup {name, triggers?}` | Starts it with no client, on its `triggers`: `boot` (the daemon starts), `antenna` (a touch, the default) |
+| `apps.set_startup {name, triggers?}` | Starts it with no client, on its `triggers`: `boot` (the daemon starts), `antenna` (a touch); both when left out |
 
 An installed app keeps the manifest it was installed with: it only gains new
 hosts through an update. Installing a Space whose name is taken by an app from

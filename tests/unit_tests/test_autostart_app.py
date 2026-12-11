@@ -624,10 +624,10 @@ async def test_relay_sets_and_clears_the_startup_app(config_file: Path) -> None:
     relay = JsonRpcRelay(mgr, broadcast=lambda _: None, daemon=daemon)  # type: ignore[arg-type]
 
     reply = await _rpc(relay, "apps.set_startup", {"name": "foo"})
-    assert reply["result"] == {"name": "foo", "triggers": ["antenna"]}
+    assert reply["result"] == {"name": "foo", "triggers": ["boot", "antenna"]}
     assert (await _rpc(relay, "apps.get_startup", {}))["result"] == {
         "name": "foo",
-        "triggers": ["antenna"],
+        "triggers": ["boot", "antenna"],
     }
     assert daemon.startup_app_watcher_task is not None
 
@@ -636,7 +636,7 @@ async def test_relay_sets_and_clears_the_startup_app(config_file: Path) -> None:
     assert startup_app_config.get_startup_app() == "foo"
 
     reply = await _rpc(relay, "apps.set_startup", {"name": None})
-    assert reply["result"] == {"name": None, "triggers": ["antenna"]}
+    assert reply["result"] == {"name": None, "triggers": ["boot", "antenna"]}
     assert startup_app_config.get_startup_app() is None
     assert daemon.startup_app_watcher_task is None
 
@@ -751,10 +751,10 @@ async def _cancel(task: asyncio.Task[None] | None) -> None:
             await task
 
 
-def test_config_triggers_default_to_antenna_and_clear_with_the_app(
+def test_config_triggers_default_to_boot_and_antenna_and_clear_with_the_app(
     config_file: Path,
 ) -> None:
-    assert startup_app_config.get_startup_app_triggers() == ["antenna"]  # no file
+    assert startup_app_config.get_startup_app_triggers() == ["boot", "antenna"]
     startup_app_config.set_startup_app("foo")
     startup_app_config.set_startup_app_triggers(["antenna", "boot", "boot"])
     assert startup_app_config.get_startup_app_triggers() == ["boot", "antenna"]
@@ -771,7 +771,7 @@ def test_config_malformed_triggers_read_as_the_default(
     config_file: Path, value: object
 ) -> None:
     config_file.write_text(json.dumps({"startup_app_triggers": value}))
-    assert startup_app_config.get_startup_app_triggers() == ["antenna"]
+    assert startup_app_config.get_startup_app_triggers() == ["boot", "antenna"]
 
 
 @pytest.mark.asyncio
@@ -792,7 +792,10 @@ async def test_boot_trigger_starts_the_app_asleep(config_file: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_default_trigger_only_arms_the_antenna(config_file: Path) -> None:
+async def test_triggers_never_chosen_start_at_boot_and_arm_the_antenna(
+    config_file: Path,
+) -> None:
+    """The desktop app sends none: its "launch on startup" starts at boot."""
     startup_app_config.set_startup_app("foo")
     daemon = StubDaemon()
     mgr = StubAppManager(installed=["foo"], catalog=[])
@@ -800,7 +803,7 @@ async def test_default_trigger_only_arms_the_antenna(config_file: Path) -> None:
     await arm_startup_app_at_boot(mgr, daemon, "foo")  # type: ignore[arg-type]
     try:
         await asyncio.sleep(0)
-        assert mgr.start_attempts == []
+        assert mgr.started == ["foo"]
         assert daemon.startup_app_watcher_task is not None
     finally:
         await _cancel(daemon.startup_app_watcher_task)
@@ -866,7 +869,7 @@ async def test_dropping_the_antenna_trigger_disarms_the_watcher_live(
 async def test_set_startup_app_endpoint_sets_triggers_and_keeps_them_when_omitted(
     config_file: Path,
 ) -> None:
-    mgr = StubAppManager(installed=["foo"], catalog=[])
+    mgr = StubAppManager(installed=["foo", "bar"], catalog=[])
     request = _stub_request(StubDaemon())
     daemon = request.app.state.daemon  # type: ignore[attr-defined]
     try:
@@ -882,11 +885,18 @@ async def test_set_startup_app_endpoint_sets_triggers_and_keeps_them_when_omitte
         )
         assert result.triggers == ["boot"]
 
+        # Another app from such a client (the desktop app) gets the default
+        # ones, not those chosen for the previous app.
+        result = await apps_router.set_startup_app(
+            apps_router.StartupApp(startup_app="bar"), request, mgr  # type: ignore[arg-type]
+        )
+        assert result.triggers == ["boot", "antenna"]
+
         result = await apps_router.set_startup_app(
             apps_router.StartupApp(startup_app=None), request, mgr  # type: ignore[arg-type]
         )
         assert result.startup_app is None
-        assert result.triggers == ["antenna"]
+        assert result.triggers == ["boot", "antenna"]
     finally:
         await _cancel(daemon.startup_app_watcher_task)
 

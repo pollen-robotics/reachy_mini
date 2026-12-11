@@ -190,8 +190,9 @@ class StartupApp(BaseModel):
             "What starts it: 'boot' right after the daemon starts (a Wireless "
             "robot is still asleep then), 'antenna' a touch on an idle robot's "
             "antenna (it wakes the robot), 'wake_word' kept for the wake word "
-            "(does nothing yet). Default ['antenna']. Omitted or null in a PUT "
-            "keeps the current choice; clearing the startup app clears it."
+            "(does nothing yet). Default ['boot', 'antenna']. Omitted or null in "
+            "a PUT keeps the current choice for the same app, and gives another "
+            "app the default; clearing the startup app clears it."
         ),
     )
 

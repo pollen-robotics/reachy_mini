@@ -113,7 +113,7 @@ async def default_to_conversation_app(
     Only once it is installed: the phone installs it for the first
     conversation, and the boot would otherwise install it before serving the
     API. Called at boot, and after the phone installs it, where its watcher is
-    armed at once. Its trigger is the default one, an antenna touch.
+    armed at once. On an antenna touch.
     Best-effort, logged.
     """
     try:
@@ -421,9 +421,14 @@ async def apply_startup_app(
             js = app.extra.get("js")
             if isinstance(js, dict) and js.get("sha256") is None:
                 raise ValueError(f"App '{name}' is a page only, with nothing to start")
+        previous = startup_app_config.get_startup_app()
         startup_app_config.set_startup_app(name)
         if name and triggers is not None:
             startup_app_config.set_startup_app_triggers(triggers)
+        elif name and name != previous:
+            # Another app, from a client that sends no triggers (the desktop
+            # app): the default ones, not those chosen for the previous app.
+            startup_app_config.forget_startup_app_triggers()
         watched = (
             name if "antenna" in startup_app_config.get_startup_app_triggers() else None
         )

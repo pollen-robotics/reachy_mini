@@ -25,7 +25,11 @@ _TRIGGERS_KEY = "startup_app_triggers"
 # "wake_word" is kept for the wake word, and does nothing until it lands.
 StartupTrigger = Literal["boot", "antenna", "wake_word"]
 STARTUP_TRIGGERS: tuple[StartupTrigger, ...] = get_args(StartupTrigger)
-_DEFAULT_TRIGGERS: tuple[StartupTrigger, ...] = ("antenna",)
+# Triggers never chosen: a client that sends none (the desktop app's "launch on
+# startup", any startup app set before triggers existed) means at startup.
+_DEFAULT_TRIGGERS: tuple[StartupTrigger, ...] = ("boot", "antenna")
+# The conversation app by default: an antenna touch only, never at boot.
+_CONVERSATION_DEFAULT_TRIGGERS: tuple[StartupTrigger, ...] = ("antenna",)
 _EQ_KEY = "speaker_eq_gains"
 _TURN_KEY = "turn_enabled"
 _FIRST_WAKE_UP_KEY = "first_wake_up_completed"
@@ -228,20 +232,25 @@ def set_startup_app(name: str | None) -> None:
     _update(_TRIGGERS_KEY, None)
 
 
+def forget_startup_app_triggers() -> None:
+    """Go back to the default triggers. May raise OSError."""
+    _update(_TRIGGERS_KEY, None)
+
+
 def default_startup_app(name: str) -> bool:
     """Make ``name`` the startup app unless one was ever chosen, off included.
 
-    Its triggers keep their default (``antenna``). Returns whether it did.
-    May raise OSError.
+    On an antenna touch only. Returns whether it did. May raise OSError.
     """
     if _KEY in _read():
         return False
     _update(_KEY, name)
+    _update(_TRIGGERS_KEY, list(_CONVERSATION_DEFAULT_TRIGGERS))
     return True
 
 
 def get_startup_app_triggers() -> list[StartupTrigger]:
-    """Return what starts the startup app, ``["antenna"]`` if unset or malformed."""
+    """Return what starts the startup app, boot and antenna if unset or malformed."""
     config = _read()
     if _TRIGGERS_KEY not in config:
         return list(_DEFAULT_TRIGGERS)

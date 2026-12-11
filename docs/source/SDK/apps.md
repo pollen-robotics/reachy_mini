@@ -228,12 +228,12 @@ curl -X PUT http://<HOST>/api/apps/startup-app -H "Content-Type: application/jso
 | Trigger | Starts the app |
 |---|---|
 | `boot` | Right after the daemon starts, with no phone, page or touch. A Wireless robot is still asleep then: the app wakes it when it wants to move. |
-| `antenna` | When an antenna of an idle robot is touched. It wakes the robot first. The default. |
+| `antenna` | When an antenna of an idle robot is touched. It wakes the robot first. |
 | `wake_word` | Kept for the wake word; does nothing yet. |
 
 Until someone chooses, a Wireless robot starts the conversation app (`reachy_mini_conversation_app`) on an antenna touch, once that app is installed (the mobile app installs it for the first conversation). Setting `null` turns it off, and the robot remembers that.
 
-Leaving `triggers` out keeps the current ones. The app only starts when the
+Leaving `triggers` out keeps the current ones for the same app; another app, or one set before triggers existed, gets both `boot` and `antenna`. The app only starts when the
 managed app slot is free, so it does not replace a running local app or an
 active remote session.
 

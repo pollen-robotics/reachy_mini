@@ -147,7 +147,7 @@ def test_turning_the_startup_app_off_is_stored(config_path: Path):
     startup_app_config.set_startup_app(None)
     assert _stored(config_path) == {"startup_app": None}
     assert startup_app_config.get_startup_app() is None
-    assert startup_app_config.get_startup_app_triggers() == ["antenna"]
+    assert startup_app_config.get_startup_app_triggers() == ["boot", "antenna"]
 
 
 def test_the_default_startup_app_applies_only_until_one_is_chosen(config_path: Path):

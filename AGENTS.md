@@ -250,7 +250,7 @@ The same page works opened from the Space or the phone app (WebRTC, through the 
 
 Call `connectToHost({ wakeAndSleep: false })` in a module's page. By default the host shell wakes the robot (with the wake-up sound) when the page opens and puts it to sleep with the motors off when the user leaves, which would cut into what the module is doing. For the same reason, don't register `safelyReturnToPose` on leave (unlike `skills/create-js-app.md`): `onLeave` only detaches. The phone's power-off, and leaving the robot in the phone app, still stop the app, as they stop any app.
 
-**Run it by itself:** a page's Start, or make it the startup app (`PUT /api/apps/startup-app {"startup_app": "<name>", "triggers": ["boot"]}`; `"antenna"`, the default, starts it on an antenna touch instead): the robot then starts it with no client, and keeps it running whatever its `lifetime`.
+**Run it by itself:** a page's Start, or make it the startup app (`PUT /api/apps/startup-app {"startup_app": "<name>", "triggers": ["boot"]}`; `"antenna"` starts it on an antenna touch instead, and leaving `triggers` out means both): the robot then starts it with no client, and keeps it running whatever its `lifetime`.
 
 **Test it:**
 
