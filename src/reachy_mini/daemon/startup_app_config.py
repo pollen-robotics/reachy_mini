@@ -232,6 +232,16 @@ def set_startup_app(name: str | None) -> None:
     _update(_TRIGGERS_KEY, None)
 
 
+def forget_startup_app() -> None:
+    """Forget the startup app and its triggers, as if none was ever chosen.
+
+    For when its app is removed: a later install of the conversation app makes
+    it the default again. May raise OSError.
+    """
+    _update(_KEY, None)
+    forget_startup_app_triggers()
+
+
 def forget_startup_app_triggers() -> None:
     """Go back to the default triggers. May raise OSError."""
     _update(_TRIGGERS_KEY, None)

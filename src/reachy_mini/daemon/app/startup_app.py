@@ -108,18 +108,15 @@ async def update_conversation_app_after_daemon_update(
 async def default_to_conversation_app(
     app_manager: AppManager, daemon: "Daemon"
 ) -> None:
-    """Make the conversation app the startup app, until its owner chooses.
+    """Make the conversation app the startup app, unless one was ever chosen.
 
-    Only once it is installed: the phone installs it for the first
-    conversation, and the boot would otherwise install it before serving the
-    API. Called at boot, and after the phone installs it, where its watcher is
-    armed at once. On an antenna touch.
-    Best-effort, logged.
+    Called right after the phone installs it for the first conversation, never
+    at boot: a robot whose owner turned the startup app off on an older daemon
+    has no setting at all, like one that never chose, so only a robot being
+    set up gets the default. On an antenna touch, armed at once. Best-effort,
+    logged.
     """
     try:
-        installed = await app_manager.list_available_apps(SourceKind.INSTALLED)
-        if not any(a.name == CONVERSATION_APP_NAME for a in installed):
-            return
         async with daemon.startup_app_lock:
             if startup_app_config.default_startup_app(CONVERSATION_APP_NAME):
                 daemon.startup_app_watcher_task = await rearm_startup_app_watcher(
@@ -434,6 +431,19 @@ async def apply_startup_app(
         )
         daemon.startup_app_watcher_task = await rearm_startup_app_watcher(
             app_manager, daemon, watched, daemon.startup_app_watcher_task
+        )
+
+
+async def forget_startup_app(app_manager: AppManager, daemon: "Daemon") -> None:
+    """Forget the startup app, its app being removed, and disarm its watcher.
+
+    As if none was ever chosen: reinstalling the conversation app from the
+    phone makes it the default again.
+    """
+    async with daemon.startup_app_lock:
+        startup_app_config.forget_startup_app()
+        daemon.startup_app_watcher_task = await rearm_startup_app_watcher(
+            app_manager, daemon, None, daemon.startup_app_watcher_task
         )
 
 

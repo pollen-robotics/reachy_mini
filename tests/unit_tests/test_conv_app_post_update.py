@@ -143,10 +143,10 @@ async def test_leaves_a_local_install_alone(hub: dict[str, Any]) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_default_startup_app_waits_for_the_conversation_app(
+async def test_the_default_startup_app_is_armed_once_never_over_a_choice(
     hub: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No default before the phone installs it, then armed once, never over a choice."""
+    """On an antenna touch only, armed at once; never over a choice, off included."""
     armed: list[str | None] = []
 
     async def rearm(apps: Any, daemon: Any, name: str | None, previous: Any) -> Any:
@@ -157,10 +157,6 @@ async def test_the_default_startup_app_waits_for_the_conversation_app(
     daemon = SimpleNamespace(
         startup_app_lock=asyncio.Lock(), startup_app_watcher_task=None
     )
-
-    await default_to_conversation_app(Manager([]), daemon)  # type: ignore[arg-type]
-    assert "startup_app" not in startup_app_config._read()
-    assert armed == []
 
     await default_to_conversation_app(Manager([CONVERSATION_APP_NAME]), daemon)  # type: ignore[arg-type]
     assert startup_app_config.get_startup_app() == CONVERSATION_APP_NAME

@@ -54,6 +54,7 @@ from reachy_mini.daemon.app.startup_app import (
     apply_startup_app,
     default_to_conversation_app,
     ensure_startup_app_installed,
+    forget_startup_app,
 )
 from reachy_mini.daemon.utils import get_ip_address
 from reachy_mini.io.jsonrpc import (
@@ -348,6 +349,11 @@ class JsonRpcRelay:
             # other RPCs (apps.status polling, ...) keep answering.
             self._inline_installs += 1
             try:
+                # Only a real install of it gets the default, not a no-op.
+                was_installed = name == CONVERSATION_APP_NAME and any(
+                    a.name == name
+                    for a in await self._apps.list_available_apps(SourceKind.INSTALLED)
+                )
                 installed_ok = await ensure_startup_app_installed(self._apps, name)
             finally:
                 self._inline_installs -= 1
@@ -359,6 +365,7 @@ class JsonRpcRelay:
                 )
             if (
                 name == CONVERSATION_APP_NAME
+                and not was_installed
                 and self._daemon is not None
                 and self._daemon.wireless_version
             ):
@@ -422,7 +429,7 @@ class JsonRpcRelay:
                     f"{name!r} is the startup app; unset it before removing it",
                     reason="startup_app",
                 )
-            await apply_startup_app(self._apps, self._daemon, None)
+            await forget_startup_app(self._apps, self._daemon)
         # Again, as in update: _ensure_not_running may have awaited.
         self._ensure_no_active_job()
         job_id = bg_job_register.run_command(

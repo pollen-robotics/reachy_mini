@@ -17,7 +17,10 @@ from reachy_mini.apps.manager import AppManager, AppStatus
 from reachy_mini.daemon import startup_app_config
 from reachy_mini.daemon.app import bg_job_register
 from reachy_mini.daemon.app.dependencies import get_app_manager
-from reachy_mini.daemon.app.startup_app import apply_startup_app
+from reachy_mini.daemon.app.startup_app import (
+    apply_startup_app,
+    forget_startup_app,
+)
 from reachy_mini.daemon.startup_app_config import StartupTrigger
 
 router = APIRouter(prefix="/apps")
@@ -99,10 +102,10 @@ async def remove_app(
     global _update_cache
     _update_cache = None  # Invalidate cache
 
-    # Clear the startup app if it's the one being removed, so the watcher stops
+    # Forget the startup app if it's the one being removed, so the watcher stops
     # trying to launch (and reinstall) it.
     if startup_app_config.get_startup_app() == app_name:
-        await apply_startup_app(app_manager, request.app.state.daemon, None)
+        await forget_startup_app(app_manager, request.app.state.daemon)
 
     job_id = bg_job_register.run_command("remove", app_manager.remove_app, app_name)
     return {"job_id": job_id}

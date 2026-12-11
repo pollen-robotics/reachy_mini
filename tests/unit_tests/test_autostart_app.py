@@ -583,16 +583,18 @@ def test_commanded_motion_false_when_sample_missing() -> None:
 
 
 @pytest.mark.asyncio
-async def test_remove_app_clears_startup_app(
+async def test_remove_app_forgets_the_startup_app(
     config_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Forgotten, not turned off: a reinstall of the conversation app defaults again."""
     startup_app_config.set_startup_app("foo")
+    startup_app_config.set_startup_app_triggers(["boot"])
     monkeypatch.setattr(apps_router.bg_job_register, "run_command", lambda *a, **k: "j1")
     request = _stub_request(StubDaemon())
     await apps_router.remove_app(
         "foo", request, StubAppManager(installed=["foo"], catalog=[])  # type: ignore[arg-type]
     )
-    assert startup_app_config.get_startup_app() is None
+    assert json.loads(config_file.read_text()) == {}
     assert request.app.state.daemon.startup_app_watcher_task is None  # type: ignore[attr-defined]
 
 
@@ -657,7 +659,7 @@ async def test_relay_set_startup_requires_the_name_key(config_file: Path) -> Non
 async def test_relay_remove_clears_the_startup_app(
     config_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """apps.remove of the startup app clears it first, like the REST route."""
+    """apps.remove of the startup app forgets it first, like the REST route."""
     daemon = StubDaemon()
     mgr = StubAppManager(installed=["foo"], catalog=[])
     mgr.current_app = None  # type: ignore[attr-defined]
@@ -670,7 +672,7 @@ async def test_relay_remove_clears_the_startup_app(
 
     reply = await _rpc(relay, "apps.remove", {"name": "foo"})
     assert reply["result"] == {"job_id": "j1"}
-    assert startup_app_config.get_startup_app() is None
+    assert json.loads(config_file.read_text()) == {}
     assert daemon.startup_app_watcher_task is None
 
 

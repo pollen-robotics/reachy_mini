@@ -162,3 +162,15 @@ def test_the_default_startup_app_applies_only_until_one_is_chosen(config_path: P
     startup_app_config.set_startup_app(None)
     startup_app_config.default_startup_app("conv")
     assert startup_app_config.get_startup_app() is None
+
+
+def test_a_forgotten_startup_app_gets_the_default_again(config_path: Path):
+    """Its app removed: as if never chosen, unlike turned off."""
+    startup_app_config.set_startup_app("foo")
+    startup_app_config.set_startup_app_triggers(["boot"])
+    startup_app_config.forget_startup_app()
+    assert _stored(config_path) == {}
+
+    assert startup_app_config.default_startup_app("conv")
+    assert startup_app_config.get_startup_app() == "conv"
+    assert startup_app_config.get_startup_app_triggers() == ["antenna"]

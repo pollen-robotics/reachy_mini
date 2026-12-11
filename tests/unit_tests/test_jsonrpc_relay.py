@@ -345,6 +345,14 @@ async def test_installing_the_conversation_app_makes_it_the_default(
             await _call(relay, "apps.install", {"name": name})
     assert defaulted == [daemon]
 
+    # Already installed (on a robot that ran an older daemon, say): a no-op
+    # install is not a first install, and leaves the owner's choice alone.
+    mgr = FakeAppManager()
+    mgr.installed.append(conv)
+    relay = JsonRpcRelay(mgr, broadcast=lambda _: None, daemon=daemon)  # type: ignore[arg-type]
+    await _call(relay, "apps.install", {"name": conv})
+    assert defaulted == [daemon]
+
 
 @pytest.mark.asyncio
 async def test_original_id_recorded_before_send(
