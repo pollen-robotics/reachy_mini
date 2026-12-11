@@ -78,7 +78,11 @@ If the issue persists, please contact support.
 ![Some_motors_missing](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/missing_motors.png)
 
 - Only one motor is missing: Check the physical connection of that motor according to the assembly instructions.  
-If you are 100% sure the connection is okay, it can also be a motor not flashed properly. Please refer to the **Flashing issue** section below.
+If you are 100% sure the connection is okay, it can also be a motor not flashed properly. Please refer to the **Flashing issue** section below.  
+Then:
+  - Power on the robot and check whether the missing motor's LED blinks once at power-up (for an antenna motor, remove the face first to see it).
+  - If you have a spare cable, use it in place of the cable between that motor and the previous one in the chain (for example, the cable linking the left and right antenna motors).
+  - If the motor is still missing, contact support so the team can arrange a replacement of the motor.
 
 - If motors with successive IDs are missing (e.g., motors 1-2-3, or 4-5-6, or 17-18 are missing), check the physical connections between the power board in the foot and the motors 3 and 4. If the problem occurs on 17-18, check the connexion between "R" motor and the pcb board in the head.
 
