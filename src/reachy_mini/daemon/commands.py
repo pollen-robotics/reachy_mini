@@ -271,7 +271,9 @@ class CommandServer:
 
         elif isinstance(cmd, SetHeadTrackingCmd):
             if cmd.enabled:
-                enabled = self.backend.enable_head_tracking(weight=cmd.weight)
+                enabled = self.backend.enable_head_tracking(
+                    weight=cmd.weight, sound=cmd.sound
+                )
                 send_response(
                     {
                         "status": "ok" if enabled else "unavailable",

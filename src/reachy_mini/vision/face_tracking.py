@@ -38,9 +38,19 @@ is sure to cover the capture instant. Once capture times have worked, a frame
 without one is skipped rather than paired with a later orientation; until
 then (a platform whose IPC does not carry them) the detector keeps using the
 orientation at arrival and logs a warning.
+
+The mic array's direction of arrival (DoA) helps, as in reachy_mini_gst's
+``reachyfacetrack``. Speech from out of the camera's view that lasts becomes a
+level world yaw. With no face seen for a second, the head turns to it, and the
+face picked there is the one nearest the voice. While a face is tracked, a
+voice that keeps talking from elsewhere for a few seconds takes the head over,
+so the robot looks at who is talking rather than at a silent face. A voice
+straight ahead with no face seen is someone above the camera. Either way, when
+no face shows up at the voice, the head tilts up slowly to find them.
 """
 
 import logging
+import math
 import os
 import platform
 import threading
@@ -57,7 +67,7 @@ from reachy_mini.media.camera_constants import CameraSpecs
 from reachy_mini.media.camera_utils import intrinsics_for_resolution
 from reachy_mini.utils.daemon import CAMERA_PIPE_NAME, CAMERA_SOCKET_PATH
 from reachy_mini.vision.face_detector import Face, FaceDetector
-from reachy_mini.vision.look_at import look_at_image_pose
+from reachy_mini.vision.look_at import image_ray_world, look_at_world_pose
 
 gi.require_version("Gst", "1.0")
 gi.require_version("GstApp", "1.0")
@@ -97,6 +107,45 @@ _UNTIMED_FRAMES_WARNING = 30
 # this correction the drift measured 0.05 deg per 100 deg/s.
 _CAPTURE_TIME_LAG_S = 0.012
 
+# A new face must score this to be acquired (fewer locks on posters and
+# textures); a followed face keeps the detector's own threshold.
+_ACQUIRE_SCORE = 0.75
+
+# Voice constants from reachy_mini_gst's reachyfacetrack, measured on a Wireless.
+# Within this of the head's axis the camera sees, and it is where the robot
+# hears its own speaker: such speech only tilts the head up to look for a face.
+_VOICE_IN_VIEW_RAD = 0.6
+# Speech counts once it has lasted this long, every reading within
+# _VOICE_AGREE_RAD of the first: talking does, claps and taps mostly don't.
+_VOICE_SUSTAIN_S = 0.4
+_VOICE_AGREE_RAD = 0.35
+# A voice leads only when no face has been seen for this long.
+_VOICE_FACE_FIRST_S = 1.0
+# For this long after a voice, a new face is only acquired near it.
+_VOICE_HINT_S = 2.0
+# A face this close to the voice is the talker; further away, they conflict.
+_VOICE_MATCH_DEG = 30.0
+# This much conflicting speech hands the head to the voice...
+_VOICE_CONFLICT_S = 2.0
+# ...counted across pauses up to this long.
+_VOICE_CONFLICT_GAP_S = 1.5
+# No new switch this soon after one, so two voices cannot ping-pong the head.
+_VOICE_COOLDOWN_S = 3.0
+# A voice leading the head looks level for _VOICE_LEVEL_S (time to turn; none
+# for a voice ahead), then tilts up at _VOICE_LOOK_UP_RAD_S to
+# _VOICE_LOOK_UP_RAD (someone standing, or above the camera), then holds
+# _VOICE_FIND_S. With no face found by then (a TV, a radio) that voice is
+# ignored for _VOICE_MUTE_S, so it stops pulling the head away.
+_VOICE_LEVEL_S = 1.5
+_VOICE_LOOK_UP_RAD = math.radians(25.0)
+_VOICE_LOOK_UP_RAD_S = math.radians(20.0)
+_VOICE_FIND_S = 2.0
+_VOICE_MUTE_S = 30.0
+# Speech this close to the head's axis counts as a voice ahead. The rest of
+# the in-view band is ignored: on a Wireless the robot's own noise reads as
+# steady speech ~0.3 rad left of the axis.
+_VOICE_UP_RAD = 0.2
+
 
 class _RateGate:
     """Time-based frame gate allowing at most ``fps`` detections per second.
@@ -135,7 +184,8 @@ class TrackingTarget:
     orientation the head should take to look at the face (identity on a
     miss). ``x``/``y``/``face_roll`` are telemetry for ``get_tracked_face``
     (normalized face center in [-1, 1] and the eye-line roll), None when no
-    face is detected.
+    face is detected. ``heard`` marks a voice target: ``rotation`` is then a
+    level look toward speech, with no face.
     """
 
     seq: int
@@ -144,6 +194,7 @@ class TrackingTarget:
     x: float | None
     y: float | None
     face_roll: float | None
+    heard: bool = False
 
 
 def _area(face: Face) -> float:
@@ -170,55 +221,179 @@ def _center(face: Face, width: int, height: int) -> tuple[float, float]:
     )
 
 
-def _dist2(a: tuple[float, float], b: tuple[float, float]) -> float:
-    return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2
+# How far a face may move between two frames and still count as the same
+# person, as an angle in the room. About a quarter of the Wireless camera's
+# width, like the picture-space limit it replaces, but head motion no longer
+# counts: only the person moving does.
+_MAX_JUMP_DEG = 20.0
+
+
+@dataclass(frozen=True)
+class FaceObservation:
+    """A detected face and its unit direction in the room (world frame).
+
+    The direction is computed from the head pose of the frame, so it stays
+    the same when the head turns and only changes when the person moves.
+    """
+
+    face: Face
+    direction: NDArray[np.float64]
+
+
+def _angle_deg(a: NDArray[np.float64], b: NDArray[np.float64]) -> float:
+    return math.degrees(math.acos(min(max(float(np.dot(a, b)), -1.0), 1.0)))
+
+
+def _yaws_apart_deg(a: float, b: float) -> float:
+    return abs(math.degrees(math.remainder(a - b, math.tau)))
+
+
+def _yaw_gap_deg(direction: NDArray[np.float64], yaw: float) -> float:
+    """Horizontal angle between a world direction and a world yaw (DoA has no elevation)."""
+    return _yaws_apart_deg(math.atan2(float(direction[1]), float(direction[0])), yaw)
+
+
+class _SpeechRun:
+    """Sustained speech, as a level world yaw and whether it is in view.
+
+    Ports reachyfacetrack's ``sound_chain``. ``angle`` is the array's DoA in
+    the head frame (0 left, pi/2 front or back, pi right).
+    """
+
+    def __init__(self) -> None:
+        # (first angle, start time) of the run under way.
+        self._run: tuple[float, float] | None = None
+
+    def update(
+        self, angle: float, speech: bool, t: float, head: NDArray[np.float64]
+    ) -> tuple[float, float, bool] | None:
+        """Feed one reading heard at ``t`` with head rotation ``head``.
+
+        Returns ``(world yaw, run start, in view)`` once the run has lasted, else None.
+        """
+        # Exactly 0 or pi: the array has no estimate (it reads 0 in silence).
+        off_axis = abs(angle - math.pi / 2)
+        if (
+            not speech
+            or not 0.0 < angle < math.pi
+            or _VOICE_UP_RAD <= off_axis < _VOICE_IN_VIEW_RAD
+        ):
+            self._run = None
+            return None
+        if self._run is None or abs(angle - self._run[0]) >= _VOICE_AGREE_RAD:
+            self._run = (angle, t)
+            return None
+        if t - self._run[1] < _VOICE_SUSTAIN_S:
+            return None
+        d = head @ np.array([math.sin(angle), math.cos(angle), 0.0])
+        # The array can't tell front from back: never a look behind.
+        yaw = min(max(math.atan2(float(d[1]), float(d[0])), -math.pi / 2), math.pi / 2)
+        return yaw, self._run[1], off_axis < _VOICE_UP_RAD
 
 
 class Tracker:
-    """Track one face: acquire largest, associate nearest, drop after misses."""
+    """Track one face: acquire the largest, then follow it by its room direction.
+
+    Matching by direction in the room rather than position in the picture keeps
+    the same person while tracking, when the head turns. A pause starts afresh
+    (the detection worker replaces the tracker), as before this change. The
+    state of the followed person is just a direction and a miss count, so
+    following several people means keeping one such state per person.
+    """
 
     def __init__(
         self,
         min_area_frac: float = 0.003,
-        max_jump: float = 0.5,
+        max_jump_deg: float = _MAX_JUMP_DEG,
         max_misses: int = 20,
+        acquire_score: float = _ACQUIRE_SCORE,
     ) -> None:
         """Create a tracker with the given selection gates."""
         self._min_area_frac = min_area_frac
-        self._max_jump = max_jump
+        self._max_jump_deg = max_jump_deg
         self._max_misses = max_misses
-        self._center: tuple[float, float] | None = None
+        self._acquire_score = acquire_score
+        self._score_rejections = 0
+        self._direction: NDArray[np.float64] | None = None
         self._misses = 0
 
-    def select(self, faces: list[Face], width: int, height: int) -> Face | None:
-        """Pick the face to aim at, or None when no plausible target is present."""
-        if not faces:
+    def select(
+        self,
+        observations: list[FaceObservation],
+        width: int,
+        height: int,
+        voice_yaw: float | None = None,
+    ) -> FaceObservation | None:
+        """Pick the face to aim at, or None when no plausible target is present.
+
+        A new face must clear the size and score gates. With ``voice_yaw`` (a
+        recent voice, world yaw) it must be near it instead of clearing the
+        score gate, and the nearest wins rather than the largest.
+        """
+        if not observations:
             self._miss()
             return None
-        if self._center is None:
-            face = max(faces, key=_area)
-            if _area(face) < self._min_area_frac * width * height:
+        if self._direction is None:
+            sized = [
+                o
+                for o in observations
+                if _area(o.face) >= self._min_area_frac * width * height
+            ]
+            if voice_yaw is not None:
+                # A voice from there backs the face: the detector's own threshold is enough.
+                candidates = [
+                    o
+                    for o in sized
+                    if _yaw_gap_deg(o.direction, voice_yaw) <= _VOICE_MATCH_DEG
+                ]
+            else:
+                candidates = [o for o in sized if o.face.score >= self._acquire_score]
+            if sized and not candidates and voice_yaw is None:
+                # shortcut: the gate is unmeasured; this log is how to tune it.
+                self._score_rejections += 1
+                if self._score_rejections % 50 == 1:
+                    logger.info(
+                        "Face tracking: a face scored %.2f, under the %.2f "
+                        "needed to start following it (%d times so far).",
+                        max(o.face.score for o in sized),
+                        self._acquire_score,
+                        self._score_rejections,
+                    )
+            if not candidates:
                 self._miss()
                 return None
+            if voice_yaw is None:
+                chosen = max(candidates, key=lambda o: _area(o.face))
+            else:
+                yaw = voice_yaw
+                chosen = min(candidates, key=lambda o: _yaw_gap_deg(o.direction, yaw))
+            logger.info(
+                "Face tracking: following a face scored %.2f.", chosen.face.score
+            )
         else:
-            center = self._center
-            face = min(faces, key=lambda f: _dist2(_center(f, width, height), center))
-            if _dist2(_center(face, width, height), center) > self._max_jump**2:
+            last = self._direction
+            chosen = min(observations, key=lambda o: _angle_deg(o.direction, last))
+            if _angle_deg(chosen.direction, last) > self._max_jump_deg:
                 self._miss()
                 return None
-        self._center = _center(face, width, height)
+        self._direction = chosen.direction
         self._misses = 0
-        return face
+        return chosen
 
     def _miss(self) -> None:
         self._misses += 1
         if self._misses > self._max_misses:
-            self._center = None
+            self._direction = None
+
+    def release(self) -> None:
+        """Drop the followed face now (a voice took the head over)."""
+        self._direction = None
+        self._misses = 0
 
     @property
     def has_target(self) -> bool:
         """Whether the tracker is still associated with a face."""
-        return self._center is not None
+        return self._direction is not None
 
 
 class _PoseHistory:
@@ -305,13 +480,16 @@ class _DetectionWorker:
         stop: threading.Event,
         pose_history: _PoseHistory | None = None,
         frame_timestamp_lookup: Callable[[int], float | None] | None = None,
+        doa_lookup: Callable[[], tuple[float, bool, float] | None] | None = None,
     ) -> None:
         """Wire the worker to its camera specs, tracker, and control events.
 
         With ``frame_timestamp_lookup`` (buffer offset -> capture time, in
         ``time.monotonic()`` seconds) and ``pose_history``, each frame is
         paired with the head orientation at its capture time; without them,
-        with the latest published orientation.
+        with the latest published orientation. ``doa_lookup`` returns the
+        latest ``(angle, speech, read time)`` from the mic array; it needs
+        ``pose_history`` too.
         """
         self._camera_specs = camera_specs
         self._tracker = tracker
@@ -323,6 +501,74 @@ class _DetectionWorker:
         self._frame_timestamp_lookup = frame_timestamp_lookup
         self._untimed_frames = 0
         self._capture_times_seen = False
+        self._doa_lookup = doa_lookup
+        self._speech = _SpeechRun()
+        self._doa_time: float | None = None
+        # (world yaw, time) of the last sustained speech from aside.
+        self._voice: tuple[float, float] | None = None
+        self._last_face_time = -math.inf
+        # (conflicting speech s so far, its last run's start, last reading time).
+        self._conflict: tuple[float, float | None, float] | None = None
+        self._cooldown_until = -math.inf
+        # (world yaw, since, level s) of a voice leading the head, until a face shows there.
+        self._voice_search: tuple[float, float, float] | None = None
+        # (world yaw, until) of a voice that showed no face.
+        self._muted_voice: tuple[float, float] | None = None
+
+    def _hear(self) -> tuple[float, float, float, bool] | None:
+        """Return ``(world yaw, run start, time, in view)`` for new sustained speech, else None."""
+        if not self._tracker.sound:
+            self._voice = None
+            self._conflict = None
+            self._voice_search = None
+            return None
+        if self._doa_lookup is None or self._pose_history is None:
+            return None
+        reading = self._doa_lookup()
+        if reading is None or reading[2] == self._doa_time:
+            return None
+        angle, speech, t = reading
+        self._doa_time = t
+        head = self._pose_history.at(t)
+        if head is None:
+            return None
+        run = self._speech.update(angle, speech, t, head)
+        if run is None:
+            return None
+        muted = self._muted_voice
+        if (
+            muted is not None
+            and t < muted[1]
+            and _yaws_apart_deg(run[0], muted[0]) <= _VOICE_MATCH_DEG
+        ):
+            return None
+        self._voice = (run[0], t)
+        return run[0], run[1], t, run[2]
+
+    def _voice_takes_over(
+        self, face: FaceObservation, heard: tuple[float, float, float]
+    ) -> bool:
+        """Count speech conflicting with ``face``; True once it should take the head."""
+        yaw, run_start, t = heard
+        if (
+            t < self._cooldown_until
+            or _yaw_gap_deg(face.direction, yaw) <= _VOICE_MATCH_DEG
+        ):
+            return False
+        spoken, run, last = self._conflict or (0.0, None, t)
+        if t - last > _VOICE_CONFLICT_GAP_S:
+            spoken, run = 0.0, None
+        if run != run_start:
+            # A run's first reading credits its sustain, none of it before a cooldown.
+            spoken += t - max(run_start, self._cooldown_until)
+        else:
+            spoken += t - last
+        self._conflict = (spoken, run_start, t)
+        if spoken < _VOICE_CONFLICT_S:
+            return False
+        self._conflict = None
+        self._cooldown_until = t + _VOICE_COOLDOWN_S
+        return True
 
     def _frame_capture_time(self, buffer: Gst.Buffer) -> float | None:
         """Return the frame's capture time (``time.monotonic()``), or None."""
@@ -410,6 +656,7 @@ class _DetectionWorker:
         x: float | None = None,
         y: float | None = None,
         face_roll: float | None = None,
+        heard: bool = False,
     ) -> None:
         """Publish one target (latest value wins)."""
         self._seq += 1
@@ -420,6 +667,7 @@ class _DetectionWorker:
             x=x,
             y=y,
             face_roll=face_roll,
+            heard=heard,
         )
 
     def _process_detections(
@@ -437,25 +685,80 @@ class _DetectionWorker:
         arrived (before inference), the closest we get to capture time without
         timestamps; it defaults to the latest published pose.
         """
-        face = self._selector.select(faces, width, height)
-        if face is None:
-            self._publish(detected=False)
-            return
         if head_pose is None:
             head_pose = self._current_head_pose()
         if head_pose is None:
             # The daemon has not published its head pose yet; without it a
-            # pixel cannot become an absolute angle, so report a miss.
+            # pixel cannot become a direction in the room, so report a miss.
             self._publish(detected=False)
             return
-        u, v = _aim_pixel(face)
-        target_pose = look_at_image_pose(
-            u=u,
-            v=v,
-            K=camera_matrix,
-            D=distortion,
-            T_world_head=head_pose,
+        observations = [
+            FaceObservation(
+                face,
+                image_ray_world(*_aim_pixel(face), camera_matrix, distortion, head_pose),
+            )
+            for face in faces
+        ]
+        now = time.monotonic()
+        search = self._voice_search
+        tilt_s = _VOICE_LOOK_UP_RAD / _VOICE_LOOK_UP_RAD_S
+        if search is not None and now - search[1] > search[2] + tilt_s + _VOICE_FIND_S:
+            logger.info(
+                "Face tracking: no face toward the voice at %.0f deg, "
+                "ignoring that direction for %.0f s.",
+                math.degrees(search[0]),
+                _VOICE_MUTE_S,
+            )
+            self._muted_voice = (search[0], now + _VOICE_MUTE_S)
+            self._voice_search = None
+            self._voice = None
+        heard = self._hear()
+        voice_yaw = (
+            self._voice[0]
+            if self._voice is not None and now - self._voice[1] < _VOICE_HINT_S
+            else None
         )
+        chosen = self._selector.select(observations, width, height, voice_yaw)
+        search = self._voice_search
+        if (
+            chosen is not None
+            and search is not None
+            and _yaw_gap_deg(chosen.direction, search[0]) <= _VOICE_MATCH_DEG
+        ):
+            self._voice_search = None
+        if chosen is not None:
+            self._last_face_time = now
+            # In-view speech never takes the head: it may be the robot's own speaker.
+            if (
+                heard is not None
+                and not heard[3]
+                and self._voice_takes_over(chosen, heard[:3])
+            ):
+                self._selector.release()
+                self._last_face_time = -math.inf
+                chosen = None
+        if chosen is None:
+            if heard is not None and now - self._last_face_time >= _VOICE_FACE_FIRST_S:
+                yaw = heard[0]
+                if self._voice_search is None:
+                    self._voice_search = (yaw, now, 0.0 if heard[3] else _VOICE_LEVEL_S)
+                _, since, level_s = self._voice_search
+                pitch = min(
+                    _VOICE_LOOK_UP_RAD,
+                    max(0.0, _VOICE_LOOK_UP_RAD_S * (now - since - level_s)),
+                )
+                look = look_at_world_pose(
+                    math.cos(yaw) * math.cos(pitch),
+                    math.sin(yaw) * math.cos(pitch),
+                    math.sin(pitch),
+                )
+                self._publish(detected=False, rotation=look[:3, :3], heard=True)
+            else:
+                self._publish(detected=False)
+            return
+        face = chosen.face
+        x_w, y_w, z_w = (float(c) for c in chosen.direction)
+        target_pose = look_at_world_pose(x_w, y_w, z_w)
         face_roll = float(
             np.arctan2(
                 face.left_eye[1] - face.right_eye[1],
@@ -535,10 +838,9 @@ class _DetectionWorker:
                         # Disconnect while paused so the daemon serves nothing to this client.
                         pipeline.set_state(Gst.State.NULL)
                         playing = False
-                        # The head may move during the pause, so the face's
-                        # last image position says nothing about where it
-                        # will appear: re-acquire instead of rejecting the
-                        # first frames as a jump.
+                        # After a pause, start afresh: re-acquire the largest
+                        # face instead of looking for the person where they
+                        # were before the pause.
                         self._selector = Tracker()
                     self._active.wait(0.2)
                     continue
@@ -612,6 +914,7 @@ def _worker_entry(
     stop: threading.Event,
     pose_history: _PoseHistory | None = None,
     frame_timestamp_lookup: Callable[[int], float | None] | None = None,
+    doa_lookup: Callable[[], tuple[float, bool, float] | None] | None = None,
 ) -> None:
     """Run the detection worker; entry point of the detector thread."""
     if platform.system() == "Linux":
@@ -624,6 +927,7 @@ def _worker_entry(
         stop,
         pose_history,
         frame_timestamp_lookup,
+        doa_lookup,
     ).run()
 
 
@@ -636,13 +940,15 @@ class FaceTracker:
     def __init__(
         self,
         frame_timestamp_lookup: Callable[[int], float | None] | None = None,
+        doa_lookup: Callable[[], tuple[float, bool, float] | None] | None = None,
     ) -> None:
         """Initialize the tracker; no thread is started until ``start``.
 
         ``frame_timestamp_lookup`` maps a camera buffer offset to the frame's
         capture time (``time.monotonic()`` seconds), consuming it. When given,
         each frame is projected from the head orientation at capture time and
-        frames without one are skipped.
+        frames without one are skipped. ``doa_lookup`` returns the mic
+        array's latest ``(angle, speech, read time)``, for a voice to lead.
         """
         self._thread: threading.Thread | None = None
         # Written by the detector, read by the daemon.
@@ -650,6 +956,9 @@ class FaceTracker:
         # Written by the daemon, read by the detector.
         self._head_rotation: NDArray[np.float64] | None = None
         self._frame_timestamp_lookup = frame_timestamp_lookup
+        self._doa_lookup = doa_lookup
+        # Written by the daemon, read by the detector each frame: follow voices too.
+        self.sound = True
         self._pose_history = _PoseHistory()
         self._active = threading.Event()
         self._stop = threading.Event()
@@ -672,6 +981,7 @@ class FaceTracker:
                 self._stop,
                 self._pose_history,
                 self._frame_timestamp_lookup,
+                self._doa_lookup,
             ),
             daemon=True,
             name="face-tracker",

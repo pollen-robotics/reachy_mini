@@ -41,6 +41,7 @@ class DummyTracker:
         self.published_times: list[float | None] = []
         self.published_poses: list[np.ndarray] = []
         self.target = target
+        self.sound = True
 
     def start(self, camera_specs: object) -> None:
         """Record that the tracker was started."""
@@ -118,6 +119,31 @@ def test_set_head_tracking_command_toggles_tracking() -> None:
         "command": "set_head_tracking",
         "enabled": False,
     }
+
+
+def test_set_head_tracking_command_switches_sound_off_and_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``sound`` reaches the running tracker, and the DoA poller starts from here."""
+    backend = _make_backend()
+    backend._media_server = SimpleNamespace(camera_specs=object())
+    tracker = DummyTracker()
+    backend._tracker = tracker
+    warmed: list[bool] = []
+    monkeypatch.setattr(backend, "latest_doa_reading", lambda: warmed.append(True))
+    server = CommandServer(backend)
+
+    server.process_command(
+        SetHeadTrackingCmd(enabled=True, sound=False), send_response=lambda r: None
+    )
+    assert tracker.sound is False
+    assert warmed == []
+
+    server.process_command(
+        SetHeadTrackingCmd(enabled=True), send_response=lambda r: None
+    )
+    assert tracker.sound is True
+    assert warmed == [True]
 
 
 def test_get_tracked_face_command_returns_latest_face() -> None:
@@ -342,6 +368,26 @@ def test_enable_head_tracking_weight_zero_pauses_without_stopping() -> None:
     assert tracker.stopped is False
 
 
+def test_resuming_holds_the_head_until_the_face_is_found_again() -> None:
+    """Resume after a pause keeps the head where it is, not on the client pose."""
+    backend = _make_backend()
+    backend._media_server = SimpleNamespace(camera_specs=object())
+    backend._tracker = DummyTracker()
+    backend.enable_head_tracking(weight=1.0)
+    backend.enable_head_tracking(weight=0.0)
+    turned = R.from_euler("z", -1.0).as_matrix()
+    backend.current_head_pose = np.eye(4, dtype=np.float64)
+    backend.current_head_pose[:3, :3] = turned
+    backend.target_head_pose = np.eye(4, dtype=np.float64)  # the client: centered
+
+    backend.enable_head_tracking(weight=1.0)
+    backend.step_head_tracking()
+
+    assert backend._tracking_weight == 1.0
+    assert backend._tracking_aim is not None
+    np.testing.assert_allclose(backend._tracking_aim[:3, :3], turned, atol=1e-9)
+
+
 def test_tracking_aims_straight_at_a_centered_face() -> None:
     """A detector target looking straight ahead keeps that aim: no pitch trim."""
     backend = _make_backend()
@@ -357,18 +403,43 @@ def test_tracking_aims_straight_at_a_centered_face() -> None:
     assert abs(yaw - 0.2) < 1e-9
 
 
+def test_voice_target_is_a_level_look_and_no_face() -> None:
+    """A voice target aims without the face trim and reports no face."""
+    backend = _make_backend()
+    backend._tracking_enabled = True
+    backend._tracker = DummyTracker(
+        target=TrackingTarget(
+            seq=1,
+            detected=False,
+            rotation=R.from_euler("z", 0.8).as_matrix(),
+            x=None,
+            y=None,
+            face_roll=None,
+            heard=True,
+        )
+    )
+
+    backend.step_head_tracking()
+
+    assert backend._tracking_target_rpy == pytest.approx((0.0, 0.0, 0.8))
+    assert backend._tracking_weight == 1.0
+    assert backend.get_tracked_face().detected is False
+
+
 def test_enable_head_tracking_hands_frame_capture_times_to_the_tracker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The tracker is built with the media server's capture-time lookup."""
+    """The tracker is built with the capture-time and DoA lookups."""
     import reachy_mini.daemon.backend.abstract as abstract
 
     built: list[object] = []
 
     class SpyTracker(DummyTracker):
-        def __init__(self, frame_timestamp_lookup: object = None) -> None:
+        def __init__(
+            self, frame_timestamp_lookup: object = None, doa_lookup: object = None
+        ) -> None:
             super().__init__()
-            built.append(frame_timestamp_lookup)
+            built.extend([frame_timestamp_lookup, doa_lookup])
 
     def lookup(offset: int) -> float | None:
         return None
@@ -380,7 +451,7 @@ def test_enable_head_tracking_hands_frame_capture_times_to_the_tracker(
     )
 
     assert backend.enable_head_tracking(weight=1.0) is True
-    assert built == [lookup]
+    assert built == [lookup, backend.latest_doa_reading]
     backend.disable_head_tracking()
 
 

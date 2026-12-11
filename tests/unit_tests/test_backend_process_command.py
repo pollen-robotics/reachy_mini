@@ -255,7 +255,7 @@ def test_set_head_tracking_enabled_available(
     """Enabling head tracking reports enabled=True when the backend accepts it."""
     sim_backend.enable_head_tracking = Mock(return_value=True)
     responses = _dispatch(sim_commands, SetHeadTrackingCmd(enabled=True, weight=0.5))
-    sim_backend.enable_head_tracking.assert_called_once_with(weight=0.5)
+    sim_backend.enable_head_tracking.assert_called_once_with(weight=0.5, sound=True)
     assert responses == [
         {"status": "ok", "command": "set_head_tracking", "enabled": True}
     ]
