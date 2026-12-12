@@ -39,6 +39,12 @@ class GotoMove(Move):
         self.target_body_yaw = (
             target_body_yaw if target_body_yaw is not None else start_body_yaw
         )
+        # The head's target yaw is read on the turn nearest the target body, or
+        # as written when no body target is given (issue #1640).
+        self.yaw_references = (
+            start_body_yaw,
+            target_body_yaw if target_body_yaw is not None else 0.0,
+        )
 
         self._duration = duration
         self.method = method
@@ -61,6 +67,8 @@ class GotoMove(Move):
             self.target_head_pose,
             interp_time,
             yaw_as_scalar=True,
+            # Head and body turn the same way, even past +-180 deg (issue #1640)
+            yaw_references=self.yaw_references,
         )
         interp_antennas_joint = (
             self.start_antennas

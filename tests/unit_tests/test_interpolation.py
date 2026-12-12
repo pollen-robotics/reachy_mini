@@ -61,3 +61,39 @@ def test_yaw_as_scalar_endpoints_exact():
     np.testing.assert_allclose(
         linear_pose_interpolation(start, end, 1.0, yaw_as_scalar=True), end, atol=1e-9
     )
+
+
+def test_yaw_references_turn_the_head_the_same_way_as_the_body():
+    """Head at 180.1 (Euler -179.9) with the body at 134, goto home: the head must come back by the left, like the body."""
+    start = create_head_pose(yaw=180.1, degrees=True)
+    end = create_head_pose(yaw=0.0, degrees=True)
+    mid = linear_pose_interpolation(
+        start, end, 0.5, yaw_as_scalar=True, yaw_references=(np.deg2rad(134.0), 0.0)
+    )
+    assert abs(_world_yaw_deg(mid) - 90.05) < 1e-6
+    # Without references the head goes by the right, against the body.
+    mid_ref_free = linear_pose_interpolation(start, end, 0.5, yaw_as_scalar=True)
+    assert abs(_world_yaw_deg(mid_ref_free) + 89.95) < 1e-6
+    # Body near 0 at both ends: unchanged, through the front.
+    a, b = (
+        create_head_pose(yaw=120, degrees=True),
+        create_head_pose(yaw=-120, degrees=True),
+    )
+    np.testing.assert_allclose(
+        linear_pose_interpolation(
+            a, b, 0.3, yaw_as_scalar=True, yaw_references=(0.0, 0.0)
+        ),
+        linear_pose_interpolation(a, b, 0.3, yaw_as_scalar=True),
+        atol=1e-12,
+    )
+
+
+def test_yaw_references_never_pick_an_end_past_the_limit():
+    """Head 165 (body 99) to head -100, body kept: the head goes to -100, not 260 (past 225 deg)."""
+    start = create_head_pose(yaw=165, degrees=True)
+    end = create_head_pose(yaw=-100, degrees=True)
+    refs = (np.deg2rad(99.0), np.deg2rad(99.0))
+    mid = linear_pose_interpolation(
+        start, end, 0.5, yaw_as_scalar=True, yaw_references=refs
+    )
+    assert abs(_world_yaw_deg(mid) - 32.5) < 1e-6
