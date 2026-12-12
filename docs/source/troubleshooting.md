@@ -1030,6 +1030,23 @@ rm -rf /venvs/apps_venv
 
 </details>
 
+<details>
+<summary><strong>Wireless update fails or stays on "Waiting for logs..." (robot storage full)</strong></summary>
+
+A software update on a Reachy Mini Wireless can fail, or stay on "Waiting for logs..." in Reachy Mini Control, when the robot's storage is too full to download the update. This can happen in the desktop app or in the mobile app.
+
+**Check:** open the **Daemon logs** in the mobile app's [Bluetooth tools](./platforms/mobile_app/bluetooth_tools.md). They show when the robot has no space left for the update.
+
+**Fix:** connect to the robot with Reachy Mini Control, open the "⚙️" settings, and in the **Maintenance** section:
+- **Clear HuggingFace Cache** deletes the AI models cached on the robot.
+- **Reset Apps Cache** uninstalls all apps. Reinstall the ones you need afterwards.
+
+If you have installed many apps, one of them may be taking a lot of space. Advanced users can also free space more selectively over SSH (`ssh pollen@reachy-mini.local`).
+
+Then run the update again.
+
+</details>
+
 
 <details>
 <summary><strong>No Microphone Input / Direction of Arrival (Beta Units)</strong></summary>
