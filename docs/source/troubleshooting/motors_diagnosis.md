@@ -81,6 +81,7 @@ If the issue persists, please contact support.
 If you are 100% sure the connection is okay, it can also be a motor not flashed properly. Please refer to the **Flashing issue** section below.
 
 - If motors with successive IDs are missing (e.g., motors 1-2-3, or 4-5-6, or 17-18 are missing), check the physical connections between the power board in the foot and the motors 3 and 4. If the problem occurs on 17-18, check the connexion between "R" motor and the pcb board in the head.
+  The scan and the error messages give motor IDs or names, not motor numbers: motors 1 to 6 are `stewart_1` to `stewart_6`, IDs 11 to 16 (ID 10 is the base rotation, 17 and 18 are the antennas). For example, "Missing motors: stewart_4, stewart_5, stewart_6" means IDs 14, 15 and 16 are missing: motors 4-5-6.
 
 - If **two motors are missing** but the connection is okay, then maybe you got two same motors ID in your kit. Three is very unlikely. Check the "Flashing issue" section below.
 
