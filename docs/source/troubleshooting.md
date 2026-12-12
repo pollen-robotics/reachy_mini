@@ -555,7 +555,7 @@ source /venvs/mini_daemon/bin/activate
 ```bash
 python -m reachy_mini.tools.scan_motors --wireless
 ```
-- It should print the list of detected motors. You should have all motors on baudrate 1000000, with the following IDs: 10,11, 12, 13, 14, 15,17, 18. If some are missing, check the cables again. If there is a motor with a different ID or baudrate, please contact support.
+- It should print the list of detected motors. You should have all motors on baudrate 1000000, with the following IDs: 10, 11, 12, 13, 14, 15, 16, 17, 18. If some are missing, check the cables again. If there is a motor with a different ID or baudrate, please contact support.
 
 Example of the right output:
 ```
