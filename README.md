@@ -1,0 +1,1 @@
+Videos for pull request #1658 (issue #1640): top view of the body and head yaw, main on the left, the fix on the right. A red line on the timeline marks each jump. This branch holds only these media files.
