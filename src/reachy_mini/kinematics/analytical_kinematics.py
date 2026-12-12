@@ -14,6 +14,8 @@ from numpy.typing import NDArray
 from reachy_mini_rust_kinematics import ReachyMiniRustKinematics
 
 import reachy_mini
+from reachy_mini.utils import angle_diff
+from reachy_mini.utils.constants import MAX_BODY_YAW, MAX_HEAD_YAW, MAX_RELATIVE_YAW
 from reachy_mini.utils.rotation import Rotation as R
 
 # Duplicated for now.
@@ -37,6 +39,8 @@ class AnalyticalKinematics:
         data = json.load(open(data_path, "rb"))
 
         self.automatic_body_yaw = automatic_body_yaw
+        # The last requested head yaw, continuous (not modulo 2 pi), in radians.
+        self.head_yaw: float | None = None
 
         self.head_z_offset = data["head_z_offset"]
 
@@ -76,25 +80,42 @@ class AnalyticalKinematics:
         _pose = pose.copy()
         _pose[:3, 3][2] += self.head_z_offset
 
-        reachy_joints = []
+        # The head yaw of a pose is only known modulo 2 pi. Read it as a
+        # continuous value: the turn nearest the last request (issue #1640).
+        yaw = -np.arctan2(_pose[0, 1], _pose[0, 0])
         if self.automatic_body_yaw:
-            # inverse kinematics solution that modulates the body yaw to
-            # stay within the mechanical limits (max_body_yaw)
-            # additionally it makes sure the the relative yaw between the body and the head
-            # stays within the mechanical limits (max_relative_yaw)
-            reachy_joints = self.kin.inverse_kinematics_safe(
-                _pose.tolist(),
-                body_yaw=body_yaw,
-                max_relative_yaw=np.deg2rad(65),
-                max_body_yaw=np.deg2rad(160),
+            reference = body_yaw if self.head_yaw is None else self.head_yaw
+            head_yaw = reference + angle_diff(yaw, reference)
+            self.head_yaw = head_yaw
+            if abs(head_yaw) > MAX_HEAD_YAW:
+                # Beyond the limit, go to the nearest reachable place: the head
+                # stays at the limit (a turn about its own axis) and follows the
+                # rest of the request. It turns again when the request comes back.
+                delta = float(np.clip(head_yaw, -MAX_HEAD_YAW, MAX_HEAD_YAW) - head_yaw)
+                c, s = np.cos(delta), np.sin(delta)
+                _pose[:3, :3] = _pose[:3, :3] @ np.array(
+                    [[c, -s, 0], [s, c, 0], [0, 0, 1.0]]
+                )
+                head_yaw += delta
+            body_yaw = head_yaw + np.clip(
+                body_yaw - head_yaw, -MAX_RELATIVE_YAW, MAX_RELATIVE_YAW
             )
-        else:
-            # direct inverse kinematics solution with given body yaw
-            # it does not modify the body yaw
-            stewart_joints = self.kin.inverse_kinematics(_pose.tolist(), body_yaw)
-            reachy_joints = [body_yaw] + stewart_joints
+            body_yaw = float(np.clip(body_yaw, -MAX_BODY_YAW, MAX_BODY_YAW))
+
+        stewart_joints = self.kin.inverse_kinematics(_pose.tolist(), body_yaw)
+        if not self.automatic_body_yaw and np.all(np.isfinite(stewart_joints)):
+            # The body goes where it is asked; the head is the turn nearest it.
+            self.head_yaw = body_yaw + angle_diff(yaw, body_yaw)
+        reachy_joints = [body_yaw] + stewart_joints
 
         return np.array(reachy_joints)
+
+    def reset_head_yaw(
+        self, body_yaw: float, pose: NDArray[np.float64] | None = None
+    ) -> None:
+        """Restart the continuous head yaw where the robot is: the turn nearest the body (issue #1640)."""
+        yaw = body_yaw if pose is None else -np.arctan2(pose[0, 1], pose[0, 0])
+        self.head_yaw = body_yaw + angle_diff(yaw, body_yaw)
 
     def fk(
         self,

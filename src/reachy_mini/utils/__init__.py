@@ -11,6 +11,11 @@ import numpy.typing as npt
 from .rotation import Rotation as R
 
 
+def angle_diff(a: float, b: float) -> float:
+    """Return the smallest signed angle from b to a, in [-pi, pi) radians."""
+    return float((a - b + np.pi) % (2 * np.pi) - np.pi)
+
+
 def create_head_pose(
     x: float = 0,
     y: float = 0,

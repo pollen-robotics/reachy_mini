@@ -520,6 +520,10 @@ class Backend:
         """
         self.target_head_joint_positions = positions
         self.ik_required = False
+        # Joint targets bypass the IK (torque on, joint gotos): restart its
+        # continuous head yaw from this body yaw (issue #1640).
+        if positions is not None and self.kinematics_engine == "AnalyticalKinematics":
+            self.head_kinematics.reset_head_yaw(float(positions[0]))  # type: ignore [union-attr]
 
     def set_target(
         self,
@@ -855,11 +859,18 @@ class Backend:
             ValueError: If neither head nor antennas are provided, or if duration is not positive.
 
         """
+        start_head_pose = self.get_present_head_pose()
+        start_body_yaw = self.get_present_body_yaw()
+        if self.kinematics_engine == "AnalyticalKinematics":
+            # A goto starts where the head is: restart the continuous head yaw
+            # there, the pose first so the control loop never mixes old and new.
+            self.target_head_pose = start_head_pose
+            self.head_kinematics.reset_head_yaw(start_body_yaw, start_head_pose)  # type: ignore [union-attr]
         return await self.play_move(
             move=GotoMove(
-                start_head_pose=self.get_present_head_pose(),
+                start_head_pose=start_head_pose,
                 target_head_pose=head,
-                start_body_yaw=self.get_present_body_yaw(),
+                start_body_yaw=start_body_yaw,
                 target_body_yaw=body_yaw,
                 start_antennas=np.array(self.get_present_antenna_joint_positions()),
                 target_antennas=np.array(antennas) if antennas is not None else None,
