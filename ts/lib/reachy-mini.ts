@@ -472,7 +472,7 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
         clearStoredToken();
         this._username = null;
         this._tokenExpires = null;
-        this.disconnect();
+        this._disconnect({ forgetToken: true });
     }
 
     // ─── Lifecycle ───────────────────────────────────────────────────────
@@ -1150,6 +1150,10 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
     }
 
     disconnect(): void {
+        this._disconnect({ forgetToken: false });
+    }
+
+    private _disconnect({ forgetToken }: { forgetToken: boolean }): void {
         this._supervisor.cancelRedial();
         if (this._sseAbortController) { this._sseAbortController.abort(); this._sseAbortController = null; }
         this._logSubscribers.clear();
@@ -1162,6 +1166,9 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
         if (sessionId && this._token) {
             void this._sendToServer({ type: 'endSession', sessionId, reason: 'client_disconnect' });
         }
+        // After endSession, which needs the token, and before the event, whose
+        // listeners read `isAuthenticated`.
+        if (forgetToken) this._token = null;
 
         this._robots = [];
         this._state = 'disconnected';
