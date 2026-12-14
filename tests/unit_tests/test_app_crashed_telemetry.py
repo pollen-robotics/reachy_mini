@@ -18,6 +18,14 @@ if "{mode}" == "raise":
     raise ModuleNotFoundError("No module named 'secret_dep'")
 if "{mode}" == "sigterm":
     os.kill(os.getpid(), signal.SIGTERM)
+if "{mode}" == "segv_after_handled":
+    import traceback
+    try:
+        raise ValueError("handled")
+    except ValueError:
+        traceback.print_exc()
+    sys.stderr.flush()
+    os.kill(os.getpid(), signal.SIGSEGV)
 try:
     time.sleep(30 if "{mode}" == "stop" else 0.2)
 except KeyboardInterrupt:
@@ -95,4 +103,15 @@ async def test_sigterm_is_not_a_crash(monkeypatch, tmp_path):
     stopped = await _run("sigterm", monkeypatch, tmp_path)
     assert stopped["exit_code"] == -15
     assert stopped["crashed"] is False
+    assert stopped["error_type"] is None
+
+
+@pytest.mark.asyncio
+async def test_signal_death_is_not_blamed_on_an_older_handled_error(
+    monkeypatch, tmp_path
+):
+    """A segfault after a logged, handled traceback has no error type."""
+    stopped = await _run("segv_after_handled", monkeypatch, tmp_path)
+    assert stopped["exit_code"] == -11
+    assert stopped["crashed"] is True
     assert stopped["error_type"] is None

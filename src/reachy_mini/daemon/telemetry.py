@@ -91,6 +91,9 @@ def hat_for_tag(
 def error_type_from_stderr(lines: list[str]) -> str | None:
     """Return the class name of the last uncaught exception, never its message."""
     for i in range(len(lines) - 1, -1, -1):
+        # A task group's error prints an indented "+ Exception Group" block.
+        if lines[i].lstrip().startswith("+ Exception Group Traceback"):
+            return "ExceptionGroup"
         if lines[i].startswith("Traceback (most recent call last):"):
             for line in lines[i + 1 :]:
                 if line and not line[0].isspace():  # frames are indented

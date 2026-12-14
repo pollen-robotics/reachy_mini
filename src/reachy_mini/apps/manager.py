@@ -7,6 +7,7 @@ import logging
 import os
 import signal
 import time
+from collections import deque
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -353,7 +354,8 @@ class AppManager:
                     self.logger.getChild("runner").info(line.decode().rstrip())
 
             # Stream stderr - log as warning since it often contains errors/exceptions
-            stderr_lines: list[str] = []
+            # Bounded: a long-running app logs to stderr for hours.
+            stderr_lines: deque[str] = deque(maxlen=200)
 
             async def log_stderr() -> None:
                 assert process.stderr is not None
@@ -384,7 +386,7 @@ class AppManager:
                         self.logger.getChild("runner").info(f"App {app_name} finished")
                     else:
                         self.current_app.status.state = AppState.ERROR
-                        error_msg = "\n".join(stderr_lines[-10:])  # Last 10 lines
+                        error_msg = "\n".join(list(stderr_lines)[-10:])
                         self.current_app.status.error = (
                             f"Process exited with code {returncode}\n{error_msg}"
                         )
@@ -418,8 +420,10 @@ class AppManager:
                     duration_s=int(time.monotonic() - started_at),
                     exit_code=exit_code,
                     crashed=crashed,
-                    error_type=error_type_from_stderr(stderr_lines)
-                    if crashed
+                    # Python exits 1 on an uncaught error; a signal death has
+                    # no traceback of its own, only older, handled ones.
+                    error_type=error_type_from_stderr(list(stderr_lines))
+                    if crashed and exit_code == 1
                     else None,
                 )
 

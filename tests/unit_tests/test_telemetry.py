@@ -776,6 +776,14 @@ def test_nfc_reader_reported_once_even_before_telemetry_starts(
             ],
             "RuntimeError",
         ),
+        (
+            [
+                "  + Exception Group Traceback (most recent call last):",
+                '  |   File "a.py"',
+                "  | ExceptionGroup: unhandled errors in a TaskGroup (1 sub-exception)",
+            ],
+            "ExceptionGroup",
+        ),
         (["ERROR: something went wrong"], None),
         (["Traceback (most recent call last):", "  cut short"], None),
         ([], None),
