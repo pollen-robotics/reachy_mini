@@ -7,6 +7,7 @@ import logging
 import os
 import signal
 import time
+from collections import deque
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -16,7 +17,11 @@ import platformdirs
 import psutil
 from pydantic import BaseModel
 
-from reachy_mini.daemon.telemetry import app_id_for, telemetry
+from reachy_mini.daemon.telemetry import (
+    app_id_for,
+    error_type_from_stderr,
+    telemetry,
+)
 from reachy_mini.io.protocol import MotorControlMode
 from reachy_mini.utils.interpolation import distance_between_poses
 
@@ -349,7 +354,8 @@ class AppManager:
                     self.logger.getChild("runner").info(line.decode().rstrip())
 
             # Stream stderr - log as warning since it often contains errors/exceptions
-            stderr_lines: list[str] = []
+            # Bounded: a long-running app logs to stderr for hours.
+            stderr_lines: deque[str] = deque(maxlen=200)
 
             async def log_stderr() -> None:
                 assert process.stderr is not None
@@ -380,7 +386,7 @@ class AppManager:
                         self.logger.getChild("runner").info(f"App {app_name} finished")
                     else:
                         self.current_app.status.state = AppState.ERROR
-                        error_msg = "\n".join(stderr_lines[-10:])  # Last 10 lines
+                        error_msg = "\n".join(list(stderr_lines)[-10:])
                         self.current_app.status.error = (
                             f"Process exited with code {returncode}\n{error_msg}"
                         )
@@ -401,13 +407,24 @@ class AppManager:
                         app_name, cleaned_up=stop_requested.is_set()
                     )
                 exit_code = process.returncode
+                # SIGTERM comes from systemd stopping the daemon with its apps;
+                # the daemon itself stops apps with SIGINT, then SIGKILL.
+                crashed = (
+                    exit_code not in (0, None, -signal.SIGTERM)
+                    and not stop_requested.is_set()
+                )
                 telemetry.session_end(f"app:{app_name}")
                 telemetry.capture(
                     "robot_app_stopped",
                     app_id=app_id,
                     duration_s=int(time.monotonic() - started_at),
                     exit_code=exit_code,
-                    crashed=exit_code not in (0, None) and not stop_requested.is_set(),
+                    crashed=crashed,
+                    # Python exits 1 on an uncaught error; a signal death has
+                    # no traceback of its own, only older, handled ones.
+                    error_type=error_type_from_stderr(list(stderr_lines))
+                    if crashed and exit_code == 1
+                    else None,
                 )
 
         monitor_task = asyncio.create_task(monitor_process())

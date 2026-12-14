@@ -62,6 +62,10 @@ PACK_HATS = frozenset(
     {"hf_chef_bot_appetit", "hf_queen_antennette", "hf_captain_circuit"}
 )
 _BOARD_VERSION_RE = re.compile(r"^[\w. -]{1,32}$", re.ASCII)
+# Last line of a traceback: "pkg.mod.SomeError: message", or just the name.
+_EXCEPTION_LINE_RE = re.compile(
+    r"^(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w{0,63})(?::|$)", re.ASCII
+)
 
 
 def hat_for_tag(
@@ -82,6 +86,21 @@ def hat_for_tag(
     if text.startswith("usr_"):
         return "user"
     return "other"
+
+
+def error_type_from_stderr(lines: list[str]) -> str | None:
+    """Return the class name of the last uncaught exception, never its message."""
+    for i in range(len(lines) - 1, -1, -1):
+        # A task group's error prints an indented "+ Exception Group" block.
+        if lines[i].lstrip().startswith("+ Exception Group Traceback"):
+            return "ExceptionGroup"
+        if lines[i].startswith("Traceback (most recent call last):"):
+            for line in lines[i + 1 :]:
+                if line and not line[0].isspace():  # frames are indented
+                    match = _EXCEPTION_LINE_RE.match(line)
+                    return match.group(1) if match else None
+            return None
+    return None
 
 
 def _state_path() -> Path:
