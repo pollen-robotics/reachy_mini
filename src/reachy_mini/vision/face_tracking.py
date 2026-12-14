@@ -119,6 +119,9 @@ _VOICE_IN_VIEW_RAD = 0.6
 # _VOICE_AGREE_RAD of the first: talking does, claps and taps mostly don't.
 _VOICE_SUSTAIN_S = 0.4
 _VOICE_AGREE_RAD = 0.35
+# A run survives dropouts this long: the array flickers to no speech or a
+# stray angle even mid-sentence.
+_VOICE_DROPOUT_S = 0.3
 # A voice leads only when no face has been seen for this long.
 _VOICE_FACE_FIRST_S = 1.0
 # For this long after a voice, a new face is only acquired near it.
@@ -261,8 +264,9 @@ class _SpeechRun:
     """
 
     def __init__(self) -> None:
-        # (first angle, start time) of the run under way.
-        self._run: tuple[float, float] | None = None
+        # (first angle, start time, last agreeing reading) of each run under way:
+        # two, so a stray angle neither ends a run nor blocks a new direction.
+        self._runs: list[tuple[float, float, float]] = []
 
     def update(
         self, angle: float, speech: bool, t: float, head: NDArray[np.float64]
@@ -271,6 +275,7 @@ class _SpeechRun:
 
         Returns ``(world yaw, run start, in view)`` once the run has lasted, else None.
         """
+        self._runs = [r for r in self._runs if t - r[2] <= _VOICE_DROPOUT_S]
         # Exactly 0 or pi: the array has no estimate (it reads 0 in silence).
         off_axis = abs(angle - math.pi / 2)
         if (
@@ -278,17 +283,27 @@ class _SpeechRun:
             or not 0.0 < angle < math.pi
             or _VOICE_UP_RAD <= off_axis < _VOICE_IN_VIEW_RAD
         ):
-            self._run = None
             return None
-        if self._run is None or abs(angle - self._run[0]) >= _VOICE_AGREE_RAD:
-            self._run = (angle, t)
+        i = next(
+            (
+                i
+                for i, r in enumerate(self._runs)
+                if abs(angle - r[0]) < _VOICE_AGREE_RAD
+            ),
+            None,
+        )
+        if i is None:
+            # A new direction replaces the run heard least recently.
+            self._runs = sorted(self._runs, key=lambda r: r[2])[-1:] + [(angle, t, t)]
             return None
-        if t - self._run[1] < _VOICE_SUSTAIN_S:
+        run = (self._runs[i][0], self._runs[i][1], t)
+        self._runs[i] = run
+        if t - run[1] < _VOICE_SUSTAIN_S:
             return None
         d = head @ np.array([math.sin(angle), math.cos(angle), 0.0])
         # The array can't tell front from back: never a look behind.
         yaw = min(max(math.atan2(float(d[1]), float(d[0])), -math.pi / 2), math.pi / 2)
-        return yaw, self._run[1], off_axis < _VOICE_UP_RAD
+        return yaw, run[1], off_axis < _VOICE_UP_RAD
 
 
 class Tracker:

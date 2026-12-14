@@ -309,9 +309,13 @@ def test_speech_run_needs_sustained_speech_from_aside() -> None:
     assert heard is not None
     assert heard[:2] == pytest.approx((np.radians(60.0), 0.0))
     assert not heard[2]
-    # A pause in the speech ends the run.
+    # A dropout (no speech, a stray angle) up to 0.3 s keeps the run going...
     assert run.update(aside, False, 0.6, np.eye(3)) is None
-    assert run.update(aside, True, 0.7, np.eye(3)) is None
+    assert run.update(front, True, 0.7, np.eye(3)) is None
+    assert run.update(aside, True, 0.75, np.eye(3)) is not None
+    # ...a longer pause ends it.
+    assert run.update(aside, False, 1.0, np.eye(3)) is None
+    assert run.update(aside, True, 1.2, np.eye(3)) is None
 
 
 def test_speech_run_is_placed_from_the_head_and_never_behind() -> None:
@@ -320,6 +324,7 @@ def test_speech_run_is_placed_from_the_head_and_never_behind() -> None:
     head = _yaw_pose(60.0)[:3, :3]
     aside = np.radians(30.0)
     run.update(aside, True, 0.0, head)
+    run.update(aside, True, 0.25, head)
     heard = run.update(aside, True, 0.5, head)
     assert heard is not None
     assert heard[0] == pytest.approx(np.pi / 2)  # 120 degrees, clamped
@@ -531,6 +536,32 @@ def test_a_voice_with_no_face_stops_pulling_the_head(
     assert all(t.detected and not t.heard for t in targets[70:])
 
 
+def test_flickering_speech_from_aside_still_leads_the_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mid-sentence the array drops readings or flicks to the front: the voice still counts."""
+    worker, tracker, clock, reading = _voice_worker(monkeypatch)
+    flicker = {1: None, 3: np.pi / 2}
+    targets = [
+        _frame(
+            worker,
+            tracker,
+            clock,
+            reading,
+            k / 10,
+            [],
+            flicker.get(k % 4, _VOICE_60_LEFT),
+        )
+        for k in range(10)
+    ]
+    heard = [t for t in targets if t.heard]
+    assert heard
+    yaw = np.radians(60.0)
+    np.testing.assert_allclose(
+        heard[-1].rotation[:, 0], [np.cos(yaw), np.sin(yaw), 0.0], atol=1e-6
+    )
+
+
 def test_sound_off_ignores_voices(monkeypatch: pytest.MonkeyPatch) -> None:
     """With sound off, speech never leads the head."""
     worker, tracker, clock, reading = _voice_worker(monkeypatch)
@@ -545,7 +576,7 @@ def test_sound_off_ignores_voices(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_a_doa_reading_is_used_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """The same cached reading seen on two frames counts once."""
     worker, tracker, _, reading = _voice_worker(monkeypatch)
-    for t in (100.0, 100.5):
+    for t in (100.0, 100.25, 100.5):
         tracker.publish_head_pose(np.eye(3), timestamp=t)
         reading[0] = (_VOICE_60_LEFT, True, t)
         heard = worker._hear()
