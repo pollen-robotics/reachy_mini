@@ -688,16 +688,17 @@ def test_nfc_tag_placed_once_per_placement(client: tm.Telemetry) -> None:
     """Polls of the same tag report it once; taking it off and back again twice."""
     _start(client)
     for _ in range(3):
-        _hat(client, "04AA", "hf_captain_circuit")
+        _hat(client, "04F29561D22A81", "hf_captain_circuit")
     _hat(client, None, None)
-    _hat(client, "04AA", "hf_captain_circuit")
-    _hat(client, "04BB", "usr_mine")
+    _hat(client, "04F29561D22A81", "hf_captain_circuit")
+    _hat(client, "04C0FFEE123456", "usr_mine")
     assert [p["hat"] for p in _props(client, "nfc_tag_placed")] == [
         "captain_circuit",
         "captain_circuit",
         "user",
     ]
-    assert all("04" not in json.dumps(p) for p in _props(client, "nfc_tag_placed"))
+    sent = json.dumps(_props(client, "nfc_tag_placed"))
+    assert "04F29561D22A81" not in sent and "04C0FFEE123456" not in sent
 
 
 def test_usage_tick_lists_the_hats_worn(client: tm.Telemetry) -> None:
