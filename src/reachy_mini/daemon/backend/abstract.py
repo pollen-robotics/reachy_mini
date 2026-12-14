@@ -245,6 +245,7 @@ class Backend:
         self._tracking_aim_rpy: tuple[float, float, float] | None = None
         self._tracking_target_rpy: tuple[float, float, float] | None = None
         self._tracking_seq = 0
+        self._tracking_recorded_at = -math.inf
         # time.monotonic() at which the joints behind current_head_pose were
         # read, when the backend knows it (None: treat the pose as read now).
         self._present_head_pose_time: float | None = None
@@ -642,6 +643,25 @@ class Backend:
         roll, pitch, yaw = R.from_matrix(pose[:3, :3]).as_euler("xyz")
         return (float(roll), float(pitch), float(yaw))
 
+    def _record_tracking_state(self) -> None:
+        """Record the robot's state for tracking replay, at the detection rate (10 Hz)."""
+        tracker = self._tracker
+        if tracker is None or not tracker.recording:
+            return
+        now = time.monotonic()
+        if now - self._tracking_recorded_at < 0.1:
+            return
+        self._tracking_recorded_at = now
+        tracker.record(
+            "robot",
+            head_pose=self.get_current_head_pose(),
+            head_joints=self.get_present_head_joint_positions(),
+            antennas=self.get_present_antenna_joint_positions(),
+            aim_rpy=self._tracking_aim_rpy,
+            target_rpy=self._tracking_target_rpy,
+            weight=self._tracking_weight,
+        )
+
     def step_head_tracking(self) -> None:
         """Servo the aim one bounded step toward the latest target angles.
 
@@ -666,6 +686,7 @@ class Backend:
                     self.get_current_head_pose()[:3, :3],
                     self._present_head_pose_time,
                 )
+                self._record_tracking_state()
             if self._tracking_requested_weight <= 0.0:
                 return
             now = time.monotonic()

@@ -56,8 +56,8 @@ import platform
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
-from typing import Callable
+from dataclasses import asdict, dataclass
+from typing import Any, Callable
 
 import gi
 import numpy as np
@@ -68,6 +68,7 @@ from reachy_mini.media.camera_utils import intrinsics_for_resolution
 from reachy_mini.utils.daemon import CAMERA_PIPE_NAME, CAMERA_SOCKET_PATH
 from reachy_mini.vision.face_detector import Face, FaceDetector
 from reachy_mini.vision.look_at import image_ray_world, look_at_world_pose
+from reachy_mini.vision.tracking_recorder import TrackingRecorder
 
 gi.require_version("Gst", "1.0")
 gi.require_version("GstApp", "1.0")
@@ -548,6 +549,7 @@ class _DetectionWorker:
             return None
         angle, speech, t = reading
         self._doa_time = t
+        self._tracker.record("doa", angle=angle, speech=speech, read_t=t)
         head = self._pose_history.at(t)
         if head is None:
             return None
@@ -679,7 +681,7 @@ class _DetectionWorker:
     ) -> None:
         """Publish one target (latest value wins)."""
         self._seq += 1
-        self._tracker._target = TrackingTarget(
+        target = TrackingTarget(
             seq=self._seq,
             detected=detected,
             rotation=np.eye(3) if rotation is None else rotation,
@@ -687,6 +689,18 @@ class _DetectionWorker:
             y=y,
             face_roll=face_roll,
             heard=heard,
+        )
+        self._tracker._target = target
+        if not self._tracker.recording:
+            return
+        self._tracker.record(
+            "target",
+            **asdict(target),
+            # The rules' state, to see why they chose this target.
+            voice=self._voice,
+            voice_search=self._voice_search,
+            muted_voice=self._muted_voice,
+            face_direction=self._selector._direction,
         )
 
     def _process_detections(
@@ -912,19 +926,40 @@ class _DetectionWorker:
                     camera_matrix = intrinsics_for_resolution(
                         self._camera_specs, (frame_width, frame_height)
                     )
+                    self._tracker.record(
+                        "camera",
+                        K=camera_matrix,
+                        D=self._camera_specs.D,
+                        width=frame_width,
+                        height=frame_height,
+                    )
+                started = time.perf_counter()
                 faces = detector.detect(frame)
+                detected = time.perf_counter()
                 # Looked up after inference: by now the history covers the
                 # capture instant.
                 use, head_pose = self._frame_head_pose(captured, arrival_pose)
-                if not use:
+                if use:
+                    self._process_detections(
+                        faces,
+                        frame_width,
+                        frame_height,
+                        camera_matrix,
+                        self._camera_specs.D,
+                        head_pose,
+                    )
+                if not self._tracker.recording:
                     continue
-                self._process_detections(
-                    faces,
-                    frame_width,
-                    frame_height,
-                    camera_matrix,
-                    self._camera_specs.D,
-                    head_pose,
+                self._tracker.record(
+                    "frame",
+                    frame,
+                    seq=self._seq,
+                    captured=captured,
+                    used=use,
+                    head_rotation=None if head_pose is None else head_pose[:3, :3],
+                    faces=[asdict(face) for face in faces],
+                    detect_ms=(detected - started) * 1e3,
+                    process_ms=(time.perf_counter() - detected) * 1e3,
                 )
         except Exception:
             # With no process boundary left, this is the only place a detector crash gets reported.
@@ -988,12 +1023,27 @@ class FaceTracker:
         self._pose_history = _PoseHistory()
         self._active = threading.Event()
         self._stop = threading.Event()
+        self._recorder: TrackingRecorder | None = None
+
+    @property
+    def recording(self) -> bool:
+        """Whether a session is being recorded."""
+        return self._recorder is not None
+
+    def record(
+        self, kind: str, image: NDArray[np.uint8] | None = None, **data: Any
+    ) -> None:
+        """Record an event for offline replay, when recording is on (never blocks)."""
+        recorder = self._recorder
+        if recorder is not None:
+            recorder.record(kind, image, **data)
 
     def start(self, camera_specs: CameraSpecs) -> None:
         """Start the detector thread if it is not already running."""
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop = threading.Event()
+        self._recorder = TrackingRecorder.from_env()
         # Drop values from a previous run.
         self._target = None
         self._head_rotation = None
@@ -1047,6 +1097,9 @@ class FaceTracker:
         if self._thread is None:
             return
         self._thread.join(timeout=self.STOP_JOIN_TIMEOUT_S)
+        recorder, self._recorder = self._recorder, None
+        if recorder is not None:
+            recorder.close()
         if self._thread.is_alive():
             # Keep the handle: forgetting a live thread lets start() clear its stop flag and double-run.
             logger.warning("Face tracker thread did not stop in time.")

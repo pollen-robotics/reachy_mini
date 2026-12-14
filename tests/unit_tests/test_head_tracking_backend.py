@@ -42,6 +42,7 @@ class DummyTracker:
         self.published_poses: list[np.ndarray] = []
         self.target = target
         self.sound = True
+        self.recording = False
 
     def start(self, camera_specs: object) -> None:
         """Record that the tracker was started."""
