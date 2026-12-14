@@ -562,6 +562,26 @@ def test_flickering_speech_from_aside_still_leads_the_head(
     )
 
 
+def test_a_voice_that_paused_is_not_muted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A short sentence and no face found: the same voice is followed when it speaks again."""
+    worker, tracker, clock, reading = _voice_worker(monkeypatch)
+    for k in range(80):  # 0.7 s of speech, then silence past the search's end
+        _frame(
+            worker,
+            tracker,
+            clock,
+            reading,
+            k / 10,
+            [],
+            _VOICE_60_LEFT if k < 7 else None,
+        )
+    targets = [
+        _frame(worker, tracker, clock, reading, k / 10, [], _VOICE_60_LEFT)
+        for k in range(80, 90)
+    ]
+    assert any(t.heard for t in targets)
+
+
 def test_sound_off_ignores_voices(monkeypatch: pytest.MonkeyPatch) -> None:
     """With sound off, speech never leads the head."""
     worker, tracker, clock, reading = _voice_worker(monkeypatch)

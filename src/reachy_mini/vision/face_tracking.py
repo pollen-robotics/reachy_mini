@@ -137,8 +137,8 @@ _VOICE_COOLDOWN_S = 3.0
 # A voice leading the head looks level for _VOICE_LEVEL_S (time to turn; none
 # for a voice ahead), then tilts up at _VOICE_LOOK_UP_RAD_S to
 # _VOICE_LOOK_UP_RAD (someone standing, or above the camera), then holds
-# _VOICE_FIND_S. With no face found by then (a TV, a radio) that voice is
-# ignored for _VOICE_MUTE_S, so it stops pulling the head away.
+# _VOICE_FIND_S. With no face found by then and the voice still going (a TV,
+# a radio), it is ignored for _VOICE_MUTE_S, so it stops pulling the head away.
 _VOICE_LEVEL_S = 1.5
 _VOICE_LOOK_UP_RAD = math.radians(25.0)
 _VOICE_LOOK_UP_RAD_S = math.radians(20.0)
@@ -718,13 +718,20 @@ class _DetectionWorker:
         search = self._voice_search
         tilt_s = _VOICE_LOOK_UP_RAD / _VOICE_LOOK_UP_RAD_S
         if search is not None and now - search[1] > search[2] + tilt_s + _VOICE_FIND_S:
-            logger.info(
-                "Face tracking: no face toward the voice at %.0f deg, "
-                "ignoring that direction for %.0f s.",
-                math.degrees(search[0]),
-                _VOICE_MUTE_S,
-            )
-            self._muted_voice = (search[0], now + _VOICE_MUTE_S)
+            # Mute only a voice still talking there (a TV): a person may just have paused.
+            voice = self._voice
+            if (
+                voice is not None
+                and now - voice[1] < _VOICE_FIND_S
+                and _yaws_apart_deg(voice[0], search[0]) <= _VOICE_MATCH_DEG
+            ):
+                logger.info(
+                    "Face tracking: no face toward the voice at %.0f deg, "
+                    "ignoring that direction for %.0f s.",
+                    math.degrees(search[0]),
+                    _VOICE_MUTE_S,
+                )
+                self._muted_voice = (search[0], now + _VOICE_MUTE_S)
             self._voice_search = None
             self._voice = None
         heard = self._hear()
