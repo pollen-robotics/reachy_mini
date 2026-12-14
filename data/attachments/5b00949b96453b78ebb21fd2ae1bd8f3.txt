@@ -1,0 +1,13 @@
+ERROR    reachy_mini.apps.manager.runner:manager.py:370 Traceback (most recent call last):
+WARNING  reachy_mini.apps.manager.runner:manager.py:373   File "<frozen runpy>", line 198, in _run_module_as_main
+WARNING  reachy_mini.apps.manager.runner:manager.py:373   File "<frozen runpy>", line 88, in _run_code
+WARNING  reachy_mini.apps.manager.runner:manager.py:373   File "/tmp/pytest-of-runner/pytest-0/test_crash_reports_the_excepti0/fake_app.py", line 4, in <module>
+WARNING  reachy_mini.apps.manager.runner:manager.py:373     raise ModuleNotFoundError("No module named 'secret_dep'")
+ERROR    reachy_mini.apps.manager.runner:manager.py:370 ModuleNotFoundError: No module named 'secret_dep'
+ERROR    reachy_mini.apps.manager.runner:manager.py:393 App fake_app exited with code 1. Last stderr output:
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/tmp/pytest-of-runner/pytest-0/test_crash_reports_the_excepti0/fake_app.py", line 4, in <module>
+    raise ModuleNotFoundError("No module named 'secret_dep'")
+ModuleNotFoundError: No module named 'secret_dep'

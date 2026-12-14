@@ -1,0 +1,9 @@
+ERROR    reachy_mini.apps.manager.runner:manager.py:370 Traceback (most recent call last):
+WARNING  reachy_mini.apps.manager.runner:manager.py:373   File "/tmp/pytest-of-runner/pytest-0/test_signal_death_is_not_blame0/fake_app.py", line 10, in <module>
+WARNING  reachy_mini.apps.manager.runner:manager.py:373     raise ValueError("handled")
+ERROR    reachy_mini.apps.manager.runner:manager.py:370 ValueError: handled
+ERROR    reachy_mini.apps.manager.runner:manager.py:393 App fake_app exited with code -11. Last stderr output:
+Traceback (most recent call last):
+  File "/tmp/pytest-of-runner/pytest-0/test_signal_death_is_not_blame0/fake_app.py", line 10, in <module>
+    raise ValueError("handled")
+ValueError: handled
