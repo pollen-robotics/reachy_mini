@@ -70,7 +70,9 @@ def _extract_hf_info_from_site_packages(
             continue
         seen.add(name)
 
-        for dist_info in site_packages.glob(f"{name}*.dist-info"):
+        # A dist-info folder is "{name}-{version}.dist-info": the dash ends the
+        # name, so "hand_tracker" doesn't match "hand_tracker_v2-0.2.0".
+        for dist_info in site_packages.glob(f"{name}-*.dist-info"):
             direct_url_path = dist_info / "direct_url.json"
             if direct_url_path.exists():
                 try:
