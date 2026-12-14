@@ -22,9 +22,79 @@ import rerun as rr
 from reachy_mini.kinematics.placo_kinematics import PlacoKinematics
 from reachy_mini.reachy_mini import ReachyMini
 
+_URDF_DIR = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "../descriptions/reachy_mini/urdf"
+)
+
+
+def set_absolute_path_to_urdf(urdf_path: str, abs_path: str) -> str:
+    """Set the absolute paths in the URDF file. Rerun cannot read the "package://" paths."""
+    with open(urdf_path, "r") as f:
+        urdf_content = f.read()
+    urdf_content_mod = urdf_content.replace("package://", f"file://{abs_path}/")
+
+    with tempfile.NamedTemporaryFile("w", delete=False, suffix=".urdf") as tmp_file:
+        tmp_file.write(urdf_content_mod)
+        return tmp_file.name
+
+
+class RobotModel:
+    """Reachy Mini's URDF in Rerun, posed from its joint positions."""
+
+    def __init__(
+        self, recording: Optional[rr.RecordingStream] = None, static: bool = False
+    ) -> None:
+        """Log the URDF under ``ReachyMini``, its joints as frames under ``transforms``."""
+        self.recording = recording
+        fixed_urdf = set_absolute_path_to_urdf(
+            os.path.join(_URDF_DIR, "robot_no_collision.urdf"), _URDF_DIR
+        )
+        self.urdf_path = fixed_urdf
+        self.kinematics = PlacoKinematics(fixed_urdf)
+
+        # Load URDF tree for joint metadata (frame names, origins, axes)
+        self._urdf_tree = rr.urdf.UrdfTree.from_file_path(fixed_urdf)
+        self._joints_by_name: Dict[str, rr.urdf.UrdfJoint] = {
+            joint.name: joint for joint in self._urdf_tree.joints()
+        }
+        # Use the native URDF loader in Rerun to visualize Reachy Mini's model
+        rr.log_file_from_path(
+            fixed_urdf,
+            entity_path_prefix="ReachyMini",
+            static=static,
+            recording=recording,
+        )
+
+    def log_head_joints(self, head_joints: list[float]) -> None:
+        """Pose the head from its 7 actuated joints (body yaw, then the 6 Stewart motors).
+
+        The Stewart platform is a parallel mechanism that URDF represents as a
+        tree. Only one branch connects to the head, so all passive joint values
+        must be solved via constrained FK before logging. After placo FK solves,
+        we read each joint's angle and use compute_transform to log it.
+        """
+        self.kinematics.fk(np.array(head_joints), no_iterations=1)
+        for joint in self._urdf_tree.joints():
+            if joint.joint_type != "revolute":
+                continue
+            angle = self.kinematics.robot.get_joint(joint.name)
+            transform = joint.compute_transform(angle)
+            rr.log(f"transforms/{joint.name}", transform, recording=self.recording)
+
+    def log_antennas(self, antennas: list[float]) -> None:
+        """Pose the antennas from their (left, right) positions."""
+        for name, value in zip(("left_antenna", "right_antenna"), antennas):
+            rr.log(
+                f"transforms/{name}",
+                self._joints_by_name[name].compute_transform(value),
+                recording=self.recording,
+            )
+
 
 class Rerun:
     """Rerun logging for Reachy Mini."""
+
+    set_absolute_path_to_urdf = staticmethod(set_absolute_path_to_urdf)
 
     def __init__(
         self,
@@ -53,33 +123,11 @@ class Rerun:
 
         self.recording = rr.get_global_data_recording()
 
-        script_dir = os.path.dirname(os.path.abspath(__file__))
-
-        urdf_path = os.path.join(
-            script_dir, "../descriptions/reachy_mini/urdf/robot_no_collision.urdf"
-        )
-        asset_path = os.path.join(script_dir, "../descriptions/reachy_mini/urdf")
-
-        fixed_urdf = self.set_absolute_path_to_urdf(urdf_path, asset_path)
-        self.logger.debug(
-            f"Using URDF file: {fixed_urdf} with absolute paths for Rerun."
-        )
-
-        self.head_kinematics = PlacoKinematics(fixed_urdf)
-
-        # Load URDF tree for joint metadata (frame names, origins, axes)
-        self._urdf_tree = rr.urdf.UrdfTree.from_file_path(fixed_urdf)
-        self._joints_by_name: Dict[str, rr.urdf.UrdfJoint] = {
-            joint.name: joint for joint in self._urdf_tree.joints()
-        }
-
         rr.set_time("reachymini", timestamp=time.time(), recording=self.recording)
-
-        # Use the native URDF loader in Rerun to visualize Reachy Mini's model
-        rr.log_file_from_path(
-            fixed_urdf,
-            entity_path_prefix="ReachyMini",
-            recording=self.recording,
+        self._model = RobotModel(self.recording)
+        self.head_kinematics = self._model.kinematics
+        self.logger.debug(
+            f"Using URDF file: {self._model.urdf_path} with absolute paths for Rerun."
         )
 
         self.running = Event()
@@ -87,16 +135,6 @@ class Rerun:
         if reachymini.media.camera is not None:  # local or WebRTC
             self.thread_log_camera = Thread(target=self.log_camera, daemon=True)
         self.thread_log_movements = Thread(target=self.log_movements, daemon=True)
-
-    def set_absolute_path_to_urdf(self, urdf_path: str, abs_path: str) -> str:
-        """Set the absolute paths in the URDF file. Rerun cannot read the "package://" paths."""
-        with open(urdf_path, "r") as f:
-            urdf_content = f.read()
-        urdf_content_mod = urdf_content.replace("package://", f"file://{abs_path}/")
-
-        with tempfile.NamedTemporaryFile("w", delete=False, suffix=".urdf") as tmp_file:
-            tmp_file.write(urdf_content_mod)
-            return tmp_file.name
 
     def start(self) -> None:
         """Start the Rerun logging threads."""
@@ -107,21 +145,6 @@ class Rerun:
     def stop(self) -> None:
         """Stop the Rerun logging threads."""
         self.running.set()
-
-    def _log_all_joint_transforms(self) -> None:
-        """Log all joint transforms from the placo FK robot state to Rerun.
-
-        The Stewart platform is a parallel mechanism that URDF represents as a
-        tree. Only one branch connects to the head, so all passive joint values
-        must be solved via constrained FK before logging. After placo FK solves,
-        we read each joint's angle and use compute_transform to log it.
-        """
-        for joint in self._urdf_tree.joints():
-            if joint.joint_type != "revolute":
-                continue
-            angle = self.head_kinematics.robot.get_joint(joint.name)
-            transform = joint.compute_transform(angle)
-            rr.log(f"transforms/{joint.name}", transform, recording=self.recording)
 
     def log_camera(self) -> None:
         """Log the camera image to Rerun."""
@@ -234,12 +257,7 @@ class Rerun:
 
             if "head_joints" in data and data["head_joints"] is not None:
                 head_joints = data["head_joints"]
-
-                # Use placo FK to solve the full Stewart platform kinematic chain
-                # (including all passive joints and closing constraints)
-                joint_angles = np.array(head_joints)
-                self.head_kinematics.fk(joint_angles, no_iterations=1)
-                self._log_all_joint_transforms()
+                self._model.log_head_joints(head_joints)
 
                 # Log actuated joint positions as time-series
                 for name, value in zip(actuated_joint_names, head_joints):
@@ -248,18 +266,7 @@ class Rerun:
             if "antennas_position" in data and data["antennas_position"] is not None:
                 antennas = data["antennas_position"]
                 if antennas is not None:
-                    left = self._joints_by_name["left_antenna"]
-                    right = self._joints_by_name["right_antenna"]
-                    rr.log(
-                        "transforms/left_antenna",
-                        left.compute_transform(antennas[0]),
-                        recording=self.recording,
-                    )
-                    rr.log(
-                        "transforms/right_antenna",
-                        right.compute_transform(antennas[1]),
-                        recording=self.recording,
-                    )
+                    self._model.log_antennas(antennas)
                     rr.log("joints/left_antenna", rr.Scalars(antennas[0]), recording=self.recording)
                     rr.log("joints/right_antenna", rr.Scalars(antennas[1]), recording=self.recording)
 
