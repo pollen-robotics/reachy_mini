@@ -305,10 +305,14 @@ class _SpeechRun:
         ahead = off_axis < _VOICE_UP_RAD
         if t - run[1] < (_VOICE_AHEAD_SUSTAIN_S if ahead else _VOICE_SUSTAIN_S):
             return None
-        d = head @ np.array([math.sin(angle), math.cos(angle), 0.0])
-        # The array can't tell front from back: never a look behind.
-        yaw = min(max(math.atan2(float(d[1]), float(d[0])), -math.pi / 2), math.pi / 2)
-        return yaw, run[1], ahead
+        return doa_world_yaw(angle, head), run[1], ahead
+
+
+def doa_world_yaw(angle: float, head: NDArray[np.float64]) -> float:
+    """World yaw of a DoA ``angle`` heard with head rotation ``head``."""
+    d = head @ np.array([math.sin(angle), math.cos(angle), 0.0])
+    # The array can't tell front from back: never a look behind.
+    return min(max(math.atan2(float(d[1]), float(d[0])), -math.pi / 2), math.pi / 2)
 
 
 class Tracker:
