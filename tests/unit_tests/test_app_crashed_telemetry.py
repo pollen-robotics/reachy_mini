@@ -13,7 +13,11 @@ from reachy_mini.apps.sources import local_common_venv
 
 # Exits 3 on SIGINT, like an app that doesn't handle KeyboardInterrupt cleanly.
 APP = """
-import sys, time
+import os, signal, sys, time
+if "{mode}" == "raise":
+    raise ModuleNotFoundError("No module named 'secret_dep'")
+if "{mode}" == "sigterm":
+    os.kill(os.getpid(), signal.SIGTERM)
 try:
     time.sleep(30 if "{mode}" == "stop" else 0.2)
 except KeyboardInterrupt:
@@ -74,3 +78,21 @@ async def test_unrequested_nonzero_exit_is_a_crash(monkeypatch, tmp_path):
     stopped = await _run("crash", monkeypatch, tmp_path)
     assert stopped["exit_code"] == 3
     assert stopped["crashed"] is True
+
+
+@pytest.mark.asyncio
+async def test_crash_reports_the_exception_name_only(monkeypatch, tmp_path):
+    """An uncaught exception gives its class name, never the message."""
+    stopped = await _run("raise", monkeypatch, tmp_path)
+    assert stopped["crashed"] is True
+    assert stopped["error_type"] == "ModuleNotFoundError"
+    assert "secret_dep" not in str(stopped)
+
+
+@pytest.mark.asyncio
+async def test_sigterm_is_not_a_crash(monkeypatch, tmp_path):
+    """systemd stopping the daemon SIGTERMs the app too: not the app's fault."""
+    stopped = await _run("sigterm", monkeypatch, tmp_path)
+    assert stopped["exit_code"] == -15
+    assert stopped["crashed"] is False
+    assert stopped["error_type"] is None

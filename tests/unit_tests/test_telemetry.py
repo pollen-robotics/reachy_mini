@@ -731,3 +731,56 @@ def test_nfc_reader_reported_once_even_before_telemetry_starts(
     assert _props(client, "nfc_reader_connected") == [
         {**_props(client, "nfc_reader_connected")[0], "board_version": "1.0"}
     ]
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        (
+            [
+                "Traceback (most recent call last):",
+                '  File "a.py", line 1',
+                "    x()",
+                "KeyError: 'k'",
+            ],
+            "KeyError",
+        ),
+        (
+            [
+                "Traceback (most recent call last):",
+                '  File "a.py"',
+                "huggingface_hub.errors.HfHubHTTPError: 401",
+            ],
+            "HfHubHTTPError",
+        ),
+        (
+            [
+                "Traceback (most recent call last):",
+                '  File "a.py"',
+                "KeyboardInterrupt",
+            ],
+            "KeyboardInterrupt",
+        ),
+        # Chained: the last traceback is the one that killed the app.
+        (
+            [
+                "Traceback (most recent call last):",
+                "  x",
+                "ValueError: a",
+                "",
+                "During handling of the above exception, another exception occurred:",
+                "",
+                "Traceback (most recent call last):",
+                "  y",
+                "RuntimeError: b",
+            ],
+            "RuntimeError",
+        ),
+        (["ERROR: something went wrong"], None),
+        (["Traceback (most recent call last):", "  cut short"], None),
+        ([], None),
+    ],
+)
+def test_error_type_from_stderr(lines: list[str], expected: str | None) -> None:
+    """Only the class name of the final exception is kept."""
+    assert tm.error_type_from_stderr(lines) == expected

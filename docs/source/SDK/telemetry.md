@@ -17,7 +17,7 @@ Events:
 |---|---|
 | `daemon_started` | time to ready, whether the previous run exited cleanly |
 | `daily_heartbeat` | uptime |
-| `robot_app_started` / `robot_app_stopped` | app id, duration, exit code, crashed |
+| `robot_app_started` / `robot_app_stopped` | app id, duration, exit code, crashed (not when systemd stops the daemon with the app); for a crash, the class name of the uncaught exception (e.g. `ModuleNotFoundError`), never its message |
 | `robot_app_installed` / `robot_app_removed` | app id, success |
 | `update_result` | previous and new version, success, error type |
 | `client_connected` | client kind (desktop, mobile, web, Python SDK), its version and OS; for an unknown kind, its short name |

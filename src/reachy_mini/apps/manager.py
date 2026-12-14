@@ -16,7 +16,11 @@ import platformdirs
 import psutil
 from pydantic import BaseModel
 
-from reachy_mini.daemon.telemetry import app_id_for, telemetry
+from reachy_mini.daemon.telemetry import (
+    app_id_for,
+    error_type_from_stderr,
+    telemetry,
+)
 from reachy_mini.io.protocol import MotorControlMode
 from reachy_mini.utils.interpolation import distance_between_poses
 
@@ -401,13 +405,22 @@ class AppManager:
                         app_name, cleaned_up=stop_requested.is_set()
                     )
                 exit_code = process.returncode
+                # SIGTERM comes from systemd stopping the daemon with its apps;
+                # the daemon itself stops apps with SIGINT, then SIGKILL.
+                crashed = (
+                    exit_code not in (0, None, -signal.SIGTERM)
+                    and not stop_requested.is_set()
+                )
                 telemetry.session_end(f"app:{app_name}")
                 telemetry.capture(
                     "robot_app_stopped",
                     app_id=app_id,
                     duration_s=int(time.monotonic() - started_at),
                     exit_code=exit_code,
-                    crashed=exit_code not in (0, None) and not stop_requested.is_set(),
+                    crashed=crashed,
+                    error_type=error_type_from_stderr(stderr_lines)
+                    if crashed
+                    else None,
                 )
 
         monitor_task = asyncio.create_task(monitor_process())
