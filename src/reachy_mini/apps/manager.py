@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, AsyncIterator, Optional
 
 import platformdirs
 import psutil
@@ -57,6 +57,33 @@ class RunningApp:
     status: AppStatus
     # Set by stop_current_app; the state can't tell, the monitor overwrites it.
     stop_requested: asyncio.Event
+
+
+async def _iter_output_lines(stream: asyncio.StreamReader) -> AsyncIterator[str]:
+    """Yield an app's output line by line until EOF, without ever raising.
+
+    ``async for line in stream`` raises ValueError on a line over the reader's
+    limit (64 KiB), and ``bytes.decode()`` raises on non-UTF-8 output. Either
+    ended the monitor while the app kept running, so an overlong line is
+    yielded in pieces and undecodable bytes are replaced.
+    """
+    after_overrun = False
+    while True:
+        try:
+            raw = await stream.readuntil(b"\n")
+        except asyncio.IncompleteReadError as e:
+            if e.partial:
+                yield e.partial.decode("utf-8", errors="replace").rstrip()
+            return
+        except asyncio.LimitOverrunError as e:
+            # Take the part of the line that fits; the rest comes next.
+            yield (await stream.read(e.consumed)).decode("utf-8", errors="replace")
+            after_overrun = True
+            continue
+        line = raw.decode("utf-8", errors="replace").rstrip()
+        if line or not after_overrun:
+            yield line
+        after_overrun = False
 
 
 def _get_catalog_app_key(app: AppInfo) -> str:
@@ -345,16 +372,15 @@ class AppManager:
             # Stream stdout
             async def log_stdout() -> None:
                 assert process.stdout is not None
-                async for line in process.stdout:
-                    self.logger.getChild("runner").info(line.decode().rstrip())
+                async for line in _iter_output_lines(process.stdout):
+                    self.logger.getChild("runner").info(line)
 
             # Stream stderr - log as warning since it often contains errors/exceptions
             stderr_lines: list[str] = []
 
             async def log_stderr() -> None:
                 assert process.stderr is not None
-                async for line in process.stderr:
-                    decoded = line.decode().rstrip()
+                async for decoded in _iter_output_lines(process.stderr):
                     stderr_lines.append(decoded)
                     # Check if line looks like an error or exception
                     if any(
