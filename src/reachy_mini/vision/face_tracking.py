@@ -119,6 +119,9 @@ _VOICE_IN_VIEW_RAD = 0.6
 # _VOICE_AGREE_RAD of the first: talking does, claps and taps mostly don't.
 _VOICE_SUSTAIN_S = 0.4
 _VOICE_AGREE_RAD = 0.35
+# A voice ahead must last longer: in silence the array makes up short bursts
+# of speech there.
+_VOICE_AHEAD_SUSTAIN_S = 1.0
 # A run survives dropouts this long: the array flickers to no speech or a
 # stray angle even mid-sentence.
 _VOICE_DROPOUT_S = 0.3
@@ -298,12 +301,13 @@ class _SpeechRun:
             return None
         run = (self._runs[i][0], self._runs[i][1], t)
         self._runs[i] = run
-        if t - run[1] < _VOICE_SUSTAIN_S:
+        ahead = off_axis < _VOICE_UP_RAD
+        if t - run[1] < (_VOICE_AHEAD_SUSTAIN_S if ahead else _VOICE_SUSTAIN_S):
             return None
         d = head @ np.array([math.sin(angle), math.cos(angle), 0.0])
         # The array can't tell front from back: never a look behind.
         yaw = min(max(math.atan2(float(d[1]), float(d[0])), -math.pi / 2), math.pi / 2)
-        return yaw, run[1], off_axis < _VOICE_UP_RAD
+        return yaw, run[1], ahead
 
 
 class Tracker:

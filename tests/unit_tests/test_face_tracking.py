@@ -416,6 +416,20 @@ def test_speech_in_view_with_no_face_tilts_the_head_up(
     assert not targets[-1].heard  # no face found within 3 s: back to standard
 
 
+def test_a_short_burst_ahead_does_not_tilt_the_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under a second of speech ahead (the array makes such bursts up) is ignored."""
+    worker, tracker, clock, reading = _voice_worker(monkeypatch)
+    targets = [
+        _frame(
+            worker, tracker, clock, reading, k / 10, [], np.pi / 2 if k < 9 else None
+        )
+        for k in range(20)
+    ]
+    assert not any(t.heard for t in targets)
+
+
 def test_a_voice_aside_looks_level_then_up(monkeypatch: pytest.MonkeyPatch) -> None:
     """A side voice with no face: the head turns level first, then tilts up."""
     worker, tracker, clock, reading = _voice_worker(monkeypatch)
