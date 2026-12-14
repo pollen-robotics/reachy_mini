@@ -31,6 +31,8 @@ from typing import (
 
 from pydantic import BaseModel, model_validator
 
+from reachy_mini.daemon.telemetry import telemetry
+
 from .ports import NfcBoard, describe_port, find_nfc_board
 
 logger = logging.getLogger(__name__)
@@ -804,6 +806,14 @@ class NfcReader:
 
     def _record_poll(self, tag: NfcTag) -> bool:
         """Publish a poll's result. True when the tag's absence is confirmed."""
+        gone = self._publish_poll(tag)
+        shown = self._tag  # replaced, never mutated: no copy needed
+        telemetry.note_nfc_tag(
+            shown.uid, shown.present, shown.blank, shown.readable, shown.content
+        )
+        return gone
+
+    def _publish_poll(self, tag: NfcTag) -> bool:
         with self._lock:
             self._chip_detected = True
             self._last_seen_at = _now()
@@ -842,6 +852,7 @@ class NfcReader:
             self._chip_version = chip_version
             self._error = None
             self._error_code = None
+        telemetry.note_nfc_reader(board.version)
 
     def _set_disconnected(
         self, error: str | None, error_code: NfcStatusError | None

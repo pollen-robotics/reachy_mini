@@ -1389,6 +1389,22 @@ def test_the_session_cache_follows_the_readers_absence_count(driver_installed):
     assert not reader._record_poll(gone)  # forgotten once, not on every poll
 
 
+def test_polls_report_the_shown_tag_to_telemetry(driver_installed, monkeypatch):
+    # Telemetry sees the tag the reader shows, so a missed poll is no removal.
+    seen = []
+    monkeypatch.setattr(
+        "reachy_mini.nfc.reader.telemetry.note_nfc_tag",
+        lambda uid, present, *_: seen.append((uid, present)),
+    )
+    here = NfcTag(present=True, uid="04", readable=True, content="hf_captain_circuit")
+    gone = NfcTag(present=False)
+    reader = make_reader(FakeSession(tags=[]), absence_polls=2)
+    reader._record_poll(here)
+    reader._record_poll(gone)
+    reader._record_poll(gone)
+    assert seen == [("04", True), ("04", True), (None, False)]
+
+
 def test_the_reader_thread_tells_the_session_to_forget(driver_installed):
     here = NfcTag(present=True, uid="04", readable=True)
     gone = NfcTag(present=False)

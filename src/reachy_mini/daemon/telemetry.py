@@ -56,6 +56,32 @@ _MOVE_NAME_RE = re.compile(r"^[\w.-]{1,64}$", re.ASCII)
 # shortcut: only Pollen's own move libraries are named, other datasets report
 # "other"; upgrade to a public check if community libraries matter.
 _NAMED_MOVE_OWNERS = ("pollen-robotics/",)
+# The personalities the Accessory Pack hats ship with, as the conversation
+# app writes them on the tag. Anything else is reported by category only.
+PACK_HATS = frozenset(
+    {"hf_chef_bot_appetit", "hf_queen_antennette", "hf_captain_circuit"}
+)
+_BOARD_VERSION_RE = re.compile(r"^[\w. -]{1,32}$", re.ASCII)
+
+
+def hat_for_tag(
+    present: bool, blank: bool, readable: bool, content: str | None
+) -> str | None:
+    """Name a tag on the NFC reader for telemetry; None when no tag is there."""
+    if not present:
+        return None
+    if blank:
+        return "blank"
+    if not readable:
+        return "unreadable"
+    text = (content or "").strip()
+    if text in PACK_HATS:
+        return text.removeprefix("hf_")
+    if text.startswith("hf_"):
+        return "builtin"
+    if text.startswith("usr_"):
+        return "user"
+    return "other"
 
 
 def _state_path() -> Path:
@@ -222,6 +248,12 @@ class Telemetry:
         self._clock = time.monotonic
         self._busy_since: float | None = None
         self._busy_s = 0.0
+        # NFC accessory: the board seen this run, the tag on the reader and
+        # every hat on it since the last usage tick.
+        self._nfc_board: str | None = None
+        self._tag_uid: str | None = None
+        self._hat: str | None = None
+        self._window_hats: set[str] = set()
 
     @property
     def active(self) -> bool:
@@ -364,6 +396,38 @@ class Telemetry:
         else:
             self.capture("move_played", dataset="other")
 
+    def note_nfc_reader(self, board_version: str | None) -> None:
+        """Report the NFC reader once per daemon run, when it first answers."""
+        board = (
+            board_version
+            if board_version and _BOARD_VERSION_RE.match(board_version)
+            else "unknown"
+        )
+        with self._lock:
+            if self._nfc_board is not None:
+                return
+            self._nfc_board = board
+        self.capture("nfc_reader_connected", board_version=board)
+
+    def note_nfc_tag(
+        self,
+        uid: str | None,
+        present: bool,
+        blank: bool,
+        readable: bool,
+        content: str | None,
+    ) -> None:
+        """Track the hat on the reader; report each new tag placed on it."""
+        hat = hat_for_tag(present, blank, readable, content)
+        with self._lock:
+            placed = hat is not None and uid != self._tag_uid
+            self._tag_uid = uid if hat is not None else None
+            self._hat = hat  # also follows a hat rewritten while worn
+            if hat is not None and self._envelope is not None:
+                self._window_hats.add(hat)
+        if placed:
+            self.capture("nfc_tag_placed", hat=hat)
+
     def _maybe_tick(self, next_tick: float) -> float:
         """Tick when use stops, or hourly while it goes on; return the next deadline.
 
@@ -394,6 +458,8 @@ class Telemetry:
                 active_s += now - self._busy_since
                 self._busy_since = now
             self._busy_s = 0.0
+            hats = self._window_hats
+            self._window_hats = {self._hat} if self._hat else set()
         if window and active_s > 0:  # a session ending right at the last tick
             kinds = {kind for kind, _ in window.values()}
             if "python_app" in kinds:
@@ -405,6 +471,7 @@ class Telemetry:
                 active_s=round(active_s),
                 kinds=sorted(kinds),
                 apps=sorted({app for _, app in window.values() if app}),
+                hats=sorted(hats),
             )
 
     def _activate(self, time_to_ready_ms: int | None) -> None:
@@ -439,12 +506,17 @@ class Telemetry:
             }
             self._busy_since = self._clock() if self._sessions else None
             self._busy_s = 0.0
+            self._window_hats = {self._hat} if self._hat else set()
+            nfc_board = self._nfc_board
             self._robot_id = robot_id
             self._envelope = envelope
         started: dict[str, Any] = {"previous_exit_clean": previous_exit_clean}
         if time_to_ready_ms is not None:
             started["time_to_ready_ms"] = time_to_ready_ms
         self.capture("daemon_started", **started)
+        if nfc_board is not None:
+            # Seen before telemetry was on (startup order, or an opt-in).
+            self.capture("nfc_reader_connected", board_version=nfc_board)
         if (
             isinstance(previous_version, str)
             and previous_version != envelope["daemon_version"]
@@ -469,6 +541,7 @@ class Telemetry:
             self._envelope = None
             self._robot_id = None
             self._window = {}
+            self._window_hats = set()
             if not flush:
                 self._queue.clear()
         self._stop.set()
