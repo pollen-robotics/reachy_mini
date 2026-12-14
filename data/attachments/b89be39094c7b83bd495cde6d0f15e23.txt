@@ -1,0 +1,2 @@
+WARNING  reachy_mini.nfc.reader:reader.py:724 NFC link lost during an operation: OSError('link dropped')
+WARNING  reachy_mini.nfc.reader:reader.py:780 NFC reader link lost: the link failed during an operation
