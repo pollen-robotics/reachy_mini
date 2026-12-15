@@ -569,6 +569,9 @@ class _DetectionWorker:
                             logger.warning(
                                 "Face tracker lost the camera feed; reconnecting."
                             )
+                            # Without frames the last face is stale: report a
+                            # miss so the daemon stops showing it and recentres.
+                            self._publish(detected=False)
                         pipeline.set_state(Gst.State.NULL)
                         playing = False
                         # The head may move while the feed is down: re-acquire.

@@ -263,3 +263,62 @@ def test_face_tracker_reconnects_after_the_camera_feed_restarts(
     finally:
         tracker.stop()
         feed.set_state(Gst.State.NULL)
+
+
+@pytest.mark.video
+@pytest.mark.skipif(
+    platform.system() == "Windows", reason="stops the Unix camera socket"
+)
+def test_face_tracker_drops_the_last_face_when_the_feed_stops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stopped feed reports a miss instead of the last face seen."""
+    from types import SimpleNamespace
+
+    import gi
+
+    gi.require_version("Gst", "1.0")
+    from gi.repository import Gst
+
+    from reachy_mini.vision import face_tracking
+
+    Gst.init([])
+    if Gst.ElementFactory.find("unixfdsink") is None:
+        pytest.skip("unixfdsink not available")
+
+    class CentredFaceDetector:
+        def detect(self, frame: npt.NDArray[np.uint8]) -> list[object]:
+            return [
+                SimpleNamespace(
+                    bbox=(140.0, 60.0, 40.0, 48.0),
+                    right_eye=(152.0, 78.0),
+                    left_eye=(168.0, 78.0),
+                    nose=(160.0, 88.0),
+                )
+            ]
+
+    def detected_within(seconds: float, expected: bool) -> bool:
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            # The daemon shares its head pose on every control tick.
+            tracker.publish_head_pose(np.eye(3))
+            target = tracker.latest()
+            if target is not None and target.detected is expected:
+                return True
+            time.sleep(0.05)
+        return False
+
+    monkeypatch.setattr(face_tracking, "FaceDetector", CentredFaceDetector)
+    feed = _start_ipc_feed()
+    tracker = face_tracking.FaceTracker()
+    tracker.start(ReachyMiniLiteCamSpecs())
+    tracker.set_active(True)
+    try:
+        assert detected_within(5.0, True)
+
+        feed.set_state(Gst.State.NULL)
+
+        assert detected_within(3.0, False), "the last face is still reported"
+    finally:
+        tracker.stop()
+        feed.set_state(Gst.State.NULL)
