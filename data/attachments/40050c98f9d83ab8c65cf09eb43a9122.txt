@@ -1,0 +1,1 @@
+ERROR    reachy_mini.apps.sources.hf_auth:hf_auth.py:504 [HF Auth] Failed to request device code (RuntimeError)

@@ -1,1 +1,1 @@
-{"id":"d732092d907cc3da79232b2d71ab74a8.08483c84d96fc3bb070e3d9a35784ee8","fullName":"tests.unit_tests.test_daemon_utils#test_is_localhost_true","name":"test_is_localhost_true[0.0.0.0]","status":"passed","testResultsByEnv":{"default":"325ef2a6b1fd6566b508391d858d7a10"}}
+{"id":"d732092d907cc3da79232b2d71ab74a8.08483c84d96fc3bb070e3d9a35784ee8","fullName":"tests.unit_tests.test_daemon_utils#test_is_localhost_true","name":"test_is_localhost_true[0.0.0.0]","status":"passed","testResultsByEnv":{"default":"fa98678cf2468d82791737a58999ca2e"}}
