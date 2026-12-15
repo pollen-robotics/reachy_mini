@@ -11,6 +11,8 @@
  *     to `enabled` (position control) WITHOUT replaying the wake emote,
  *     and nudge a state refresh so `isAwake()` readers converge;
  *   - already `enabled`: strict no-op, nothing on the wire;
+ *   - a `motor_mode` seen in an earlier session doesn't count: the daemon
+ *     puts the robot to sleep once nobody owns it;
  *   - unknown motor mode (fresh session): ask for a state snapshot first
  *     and fall through to the right branch once it lands.
  *
@@ -149,5 +151,47 @@ describe('ensureAwake - unknown motor mode (fresh session)', () => {
         await vi.advanceTimersByTimeAsync(6100);
 
         await expect(promise).resolves.toBe(true);
+    });
+});
+
+describe('ensureAwake - next session on the same instance', () => {
+    /** Private session surface, on top of the one above. */
+    interface SessionInternals extends EnsureAwakeInternals {
+        _token: string | null;
+        _state: string;
+        _sendToServer: (msg: unknown) => Promise<null>;
+        _teardownForRedial(): void;
+    }
+
+    it.each([
+        ['stopSession()', (r: ReachyMini) => r.stopSession()],
+        ['disconnect()', (r: ReachyMini) => r.disconnect()],
+        ['an auto-reconnect', (r: ReachyMini) => (r as unknown as SessionInternals)._teardownForRedial()],
+    ])('wakes a robot that fell asleep after %s', async (_name, endSession) => {
+        const { r, sent } = makeInstance();
+        const internals = r as unknown as SessionInternals;
+        internals._token = 'hf_test';
+        internals._state = 'streaming';
+        internals._sendToServer = vi.fn().mockResolvedValue(null);
+        const dc = internals._dc! as NonNullable<SessionInternals['_dc']> & { close: () => void };
+        dc.close = vi.fn();
+        pushMotorMode(internals, 'enabled');
+        expect(r.isAwake()).toBe(true);
+
+        await endSession(r);
+        expect(r.isAwake()).toBe(false);
+        expect(r.robotState).toEqual({});
+
+        // Next session: the robot's first state says the motors are off.
+        internals._dc = dc;
+        sent.length = 0;
+        const awake = r.ensureAwake();
+        expect(sent).toEqual([{ type: 'get_state' }]);
+        pushMotorMode(internals, 'disabled');
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(sent.map((m) => m.type)).toEqual(['get_state', 'set_motor_mode', 'wake_up']);
+        internals._handleRobotMessage({ command: 'wake_up', completed: true });
+        await awake;
     });
 });
