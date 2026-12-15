@@ -17,6 +17,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 import aiohttp
+from filelock import FileLock, Timeout
 from huggingface_hub import HfApi, whoami
 from huggingface_hub.constants import HF_STORED_TOKENS_PATH, HF_TOKEN_PATH
 from huggingface_hub.errors import DeviceCodeError, HfHubHTTPError, OAuthErrorCode
@@ -71,6 +72,9 @@ _OAUTH_SESSION_TTL_S = 600
 _store_lock = threading.RLock()
 # One refresh at a time, so HF sees each rotating refresh token only once.
 _refresh_lock = threading.Lock()
+# The daemon and a CLI/app process can share one store; this lock file makes the
+# one-refresh-at-a-time rule hold across processes too.
+_REFRESH_FILE_LOCK_TIMEOUT_S = 30
 
 
 @dataclass(frozen=True)
@@ -684,6 +688,43 @@ def _usable_token(stored: _Stored) -> str | None:
     return None if expired else stored.access_token
 
 
+def _refresh_locked(stored: _Stored) -> _Stored:
+    """Refresh `stored` once; the caller holds the in-process (and file) lock."""
+    with _store_lock:
+        current = _read_store()
+    # A peer refreshed or signed out while this caller waited.
+    if current != stored or not stored.refresh_token:
+        return current
+
+    # The store lock is released for the network call, so the write is a CAS.
+    refreshed = None
+    try:
+        response = refresh_access_token(stored.refresh_token)
+        refreshed = replace(stored, **_token_fields(response, stored.refresh_token))
+    except Exception as error:  # noqa: BLE001 - refresh is best effort
+        logger.warning(
+            "[HF Auth] Could not refresh credentials (%s)", type(error).__name__
+        )
+        # A revoked refresh token never recovers, so stop asking HF for it.
+        if (
+            isinstance(error, DeviceCodeError)
+            and error.error_code == OAuthErrorCode.INVALID_GRANT
+        ):
+            refreshed = replace(stored, refresh_token=None)
+    with _store_lock:
+        current = _read_store()
+        if refreshed is not None and current == stored:
+            try:
+                _write_store(refreshed)
+                current = refreshed
+            except OSError as error:
+                logger.warning(
+                    "[HF Auth] Could not save refreshed credentials (%s)",
+                    type(error).__name__,
+                )
+    return current
+
+
 def get_hf_token(force_refresh: bool = False) -> str | None:
     """Return the daemon-owned token, refreshing a device-code login near expiry.
 
@@ -699,38 +740,25 @@ def get_hf_token(force_refresh: bool = False) -> str | None:
         return _usable_token(stored)
 
     with _refresh_lock:
-        with _store_lock:
-            current = _read_store()
-        # A peer refreshed or signed out while this caller waited.
-        if current != stored:
-            return _usable_token(current)
-
-        # The store lock is released for the network call, so the write is a CAS.
-        refreshed = None
+        file_lock = FileLock(str(_store_path()) + ".lock")
         try:
-            response = refresh_access_token(stored.refresh_token)
-            refreshed = replace(stored, **_token_fields(response, stored.refresh_token))
-        except Exception as error:  # noqa: BLE001 - refresh is best effort
+            file_lock.acquire(timeout=_REFRESH_FILE_LOCK_TIMEOUT_S)
+        except Timeout:  # before OSError: Timeout is a TimeoutError
+            logger.warning("[HF Auth] Timed out waiting for another refresh")
+            with _store_lock:
+                current = _read_store()
+        except OSError as error:
+            # No lock file (e.g. read-only HF home): refresh as before this lock.
             logger.warning(
-                "[HF Auth] Could not refresh credentials (%s)", type(error).__name__
+                "[HF Auth] Could not lock the credential store (%s)",
+                type(error).__name__,
             )
-            # A revoked refresh token never recovers, so stop asking HF for it.
-            if (
-                isinstance(error, DeviceCodeError)
-                and error.error_code == OAuthErrorCode.INVALID_GRANT
-            ):
-                refreshed = replace(stored, refresh_token=None)
-        with _store_lock:
-            current = _read_store()
-            if refreshed is not None and current == stored:
-                try:
-                    _write_store(refreshed)
-                    current = refreshed
-                except OSError as error:
-                    logger.warning(
-                        "[HF Auth] Could not save refreshed credentials (%s)",
-                        type(error).__name__,
-                    )
+            current = _refresh_locked(stored)
+        else:
+            try:
+                current = _refresh_locked(stored)
+            finally:
+                file_lock.release()
     return _usable_token(current)
 
 
