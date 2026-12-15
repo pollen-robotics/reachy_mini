@@ -689,11 +689,11 @@ def _usable_token(stored: _Stored) -> str | None:
 
 
 def _refresh_locked(stored: _Stored) -> _Stored:
-    """Refresh `stored` once; the caller holds the in-process and file locks."""
+    """Refresh `stored` once; the caller holds the in-process (and file) lock."""
     with _store_lock:
         current = _read_store()
     # A peer refreshed or signed out while this caller waited.
-    if current != stored:
+    if current != stored or not stored.refresh_token:
         return current
 
     # The store lock is released for the network call, so the write is a CAS.
@@ -740,15 +740,25 @@ def get_hf_token(force_refresh: bool = False) -> str | None:
         return _usable_token(stored)
 
     with _refresh_lock:
+        file_lock = FileLock(str(_store_path()) + ".lock")
         try:
-            with FileLock(
-                str(_store_path()) + ".lock", timeout=_REFRESH_FILE_LOCK_TIMEOUT_S
-            ):
-                current = _refresh_locked(stored)
-        except Timeout:
+            file_lock.acquire(timeout=_REFRESH_FILE_LOCK_TIMEOUT_S)
+        except Timeout:  # before OSError: Timeout is a TimeoutError
             logger.warning("[HF Auth] Timed out waiting for another refresh")
             with _store_lock:
                 current = _read_store()
+        except OSError as error:
+            # No lock file (e.g. read-only HF home): refresh as before this lock.
+            logger.warning(
+                "[HF Auth] Could not lock the credential store (%s)",
+                type(error).__name__,
+            )
+            current = _refresh_locked(stored)
+        else:
+            try:
+                current = _refresh_locked(stored)
+            finally:
+                file_lock.release()
     return _usable_token(current)
 
 
