@@ -940,7 +940,7 @@ When running the [look_at example](https://huggingface.co/docs/reachy_mini/examp
 <details>
 <summary><strong>The camera is not detected (and every app fails to start)</strong></summary>
 
-Head and body movements work, but every app fails to start, often with a refused connection rather than any error mentioning the camera. The daemon needs the camera at startup, so a camera that is not seen takes the whole media stack down with it.
+Head and body movements work, but every app fails to start, often with a refused connection rather than any error mentioning the camera. On a Wireless, the mobile app and the web apps also stay at "Establishing the WebRTC session", then show "Connection interrupted". In the daemon log (`journalctl -u reachy-mini-daemon`), each attempt shows `Received session request`, then `Session ended from central` a few seconds later, and never `Starting local session`: the robot only accepts a session once its camera and audio stream is running. The daemon needs the camera at startup, so a camera that is not seen takes the whole media stack down with it.
 
 Check the camera ribbon cable first: that it is fully seated at both ends, and that it is the right way up. Same rule as the microphone cable — the blue side up, or the side with "Main Board" written on it up. Power the robot off before reseating it, then power it back on.
 
