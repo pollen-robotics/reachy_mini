@@ -44,6 +44,8 @@ If everything is correct, but you still have issues, please refer to the verific
 **Motors inversion:** If you get "Motor hardware errors: ['Overload Error']" and blinking leds a few seconds after starting the robot **for the first time** and have two motors arm pointing upward.  
 It is VERY likely there are motors not placed in the correct slot, e.g. motor 1 on slot 2.
 
+To confirm it with the Testbench app (daemon off): fold the head by hand into its sleep position, then click "Read Positions". With every motor in its slot, it reads about: Stewart 1 -23°, Stewart 2 58°, Stewart 3 -10°, Stewart 4 9°, Stewart 5 -57°, Stewart 6 13°. The Stewart motors work in pairs (1-2, 3-4, 5-6), so a motor mounted in its partner's slot reads about the partner's value plus or minus 180°. For example, Stewart 1 reading about 238° and Stewart 2 about -203° means motors 1 and 2 are swapped.
+
 ![Motors inversion symptom](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/motors_upward.png)
 
 **Check the arm orientation on the motor's horn**:
