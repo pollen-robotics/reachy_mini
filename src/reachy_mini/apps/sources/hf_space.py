@@ -12,6 +12,7 @@ from reachy_mini.utils.proxy import proxy_for
 
 from .. import AppInfo, SourceKind
 from . import hf_auth
+from .js_space import JS_APP_TAG
 
 # Constants
 AUTHORIZED_APP_LIST_URL = "https://huggingface.co/datasets/pollen-robotics/reachy-mini-official-app-store/raw/main/app-list.json"
@@ -41,7 +42,7 @@ SpaceData = dict[str, object]
 def _to_plain_json(value: object) -> object:
     """Deep-convert HfApi objects to the plain-JSON types the HTTP API returns.
 
-    Only the single-space lookup in ``get_python_app_info`` still goes through
+    Only the single-space lookup in ``get_app_info`` still goes through
     HfApi; its SpaceInfo has nested fields (RepoSibling, datetimes, card data)
     that are not JSON-serializable. Round-tripping through json normalizes it
     to the same shape as the HTTP API, so AppInfo.extra is always plain data.
@@ -241,14 +242,22 @@ async def list_all_apps() -> list[AppInfo]:
     return apps
 
 
-async def get_python_app_info(space_id: str) -> AppInfo | None:
+async def get_installable_app_info(space_id: str) -> AppInfo | None:
+    """Resolve one Space id to an installable Python or JS app.
+
+    Tell them apart with ``js_space.is_js_space(app.extra)``.
+    """
+    return await get_app_info(space_id, (HF_SPACES_FILTER, JS_APP_TAG))
+
+
+async def get_app_info(space_id: str, accepted_tags: tuple[str, ...]) -> AppInfo | None:
     """Resolve one Space id (``owner/repo``) to an installable ``AppInfo``.
 
     Looks the Space up directly (with the stored HF token, so the owner's
     private Spaces resolve too) instead of scanning the whole catalog, and only
-    returns it when it is tagged as a Python app. ``extra.private`` is set from
-    the Hub so ``install_package`` knows whether to pass the token.
-    Returns None when the Space is missing, unreachable or not a Python app.
+    returns it when it carries one of ``accepted_tags``. ``extra.private`` is
+    set from the Hub so ``install_package`` knows whether to pass the token.
+    Returns None when the Space is missing, unreachable or not tagged so.
     """
     token = hf_auth.get_hf_token() or False
 
@@ -269,7 +278,7 @@ async def get_python_app_info(space_id: str) -> AppInfo | None:
     for source in (data.get("tags"), _get_card_data(data).get("tags")):
         if isinstance(source, list):
             tags.extend(source)
-    if HF_SPACES_FILTER not in tags:
+    if not any(tag in tags for tag in accepted_tags):
         return None
     data["private"] = bool(data.get("private"))
     return _build_app_info(data)

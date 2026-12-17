@@ -10,14 +10,18 @@ from fastapi import (
     Request,
     WebSocket,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from reachy_mini.apps import AppInfo, SourceKind
 from reachy_mini.apps.manager import AppManager, AppStatus
 from reachy_mini.daemon import startup_app_config
 from reachy_mini.daemon.app import bg_job_register
 from reachy_mini.daemon.app.dependencies import get_app_manager
-from reachy_mini.daemon.app.startup_app import apply_startup_app
+from reachy_mini.daemon.app.startup_app import (
+    apply_startup_app,
+    forget_startup_app,
+)
+from reachy_mini.daemon.startup_app_config import StartupTrigger
 
 router = APIRouter(prefix="/apps")
 
@@ -98,10 +102,10 @@ async def remove_app(
     global _update_cache
     _update_cache = None  # Invalidate cache
 
-    # Clear the startup app if it's the one being removed, so the watcher stops
+    # Forget the startup app if it's the one being removed, so the watcher stops
     # trying to launch (and reinstall) it.
     if startup_app_config.get_startup_app() == app_name:
-        await apply_startup_app(app_manager, request.app.state.daemon, None)
+        await forget_startup_app(app_manager, request.app.state.daemon)
 
     job_id = bg_job_register.run_command("remove", app_manager.remove_app, app_name)
     return {"job_id": job_id}
@@ -180,15 +184,29 @@ async def current_app_status(
 
 
 class StartupApp(BaseModel):
-    """The app configured to auto-start on the robot's first wake-up."""
+    """The app the robot starts on its own, and what starts it."""
 
     startup_app: Optional[str] = None
+    triggers: Optional[list[StartupTrigger]] = Field(
+        default=None,
+        description=(
+            "What starts it: 'boot' right after the daemon starts (a Wireless "
+            "robot is still asleep then), 'antenna' a touch on an idle robot's "
+            "antenna (it wakes the robot), 'wake_word' kept for the wake word "
+            "(does nothing yet). Default ['boot', 'antenna']. Omitted or null in "
+            "a PUT keeps the current choice for the same app, and gives another "
+            "app the default; clearing the startup app clears it."
+        ),
+    )
 
 
 @router.get("/startup-app")
 async def get_startup_app() -> StartupApp:
-    """Get the app configured to auto-start on wake-up (null if unset)."""
-    return StartupApp(startup_app=startup_app_config.get_startup_app())
+    """Get the app the robot starts on its own (null if unset) and its triggers."""
+    return StartupApp(
+        startup_app=startup_app_config.get_startup_app(),
+        triggers=startup_app_config.get_startup_app_triggers(),
+    )
 
 
 @router.put("/startup-app")
@@ -197,17 +215,21 @@ async def set_startup_app(
     request: Request,
     app_manager: "AppManager" = Depends(get_app_manager),
 ) -> StartupApp:
-    """Set (or clear, with null) the app that auto-starts on wake-up.
+    """Set (or clear, with null) the app the robot starts on its own, and its triggers.
 
     Must already be installed (install via /apps/install first). Applied live, so
-    no daemon restart is needed.
+    no daemon restart is needed; the boot trigger acts at the next daemon start.
     """
     name = body.startup_app
     try:
-        await apply_startup_app(app_manager, request.app.state.daemon, name)
+        await apply_startup_app(
+            app_manager, request.app.state.daemon, name, body.triggers
+        )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    return StartupApp(startup_app=name)
+    return StartupApp(
+        startup_app=name, triggers=startup_app_config.get_startup_app_triggers()
+    )
 
 
 class PrivateSpaceInstallRequest(BaseModel):

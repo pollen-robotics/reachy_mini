@@ -18,6 +18,7 @@ on:
   pull_request:
     paths:
       - "ts/**"
+      - "src/reachy_mini/apps/js/runtime.js"
       - ".github/workflows/npm-publish.yml"
 
 jobs:
@@ -57,6 +58,11 @@ jobs:
       # Spaces (frozen embed bundles) keep talking to a newer host.
       - name: Run tests
         run: npm test
+
+      # The daemon ships the robot runtime, bundled from ts/robot/ and ts/lib/
+      # into src/reachy_mini/apps/js/runtime.js: it must match its sources.
+      - name: Check the robot runtime bundle is up to date
+        run: npm run build:robot-runtime && git diff --exit-code ../src/reachy_mini/apps/js/runtime.js
 
       # pyproject.toml is the single source of truth for the version.
       # Release (stable X.Y.Z)  → publish <py_ver>            on `latest`.

@@ -12,6 +12,7 @@ class SourceKind(str, Enum):
     DASHBOARD_SELECTION = "dashboard_selection"
     LOCAL = "local"
     INSTALLED = "installed"
+    JS_BUNDLE = "js_bundle"
 
 
 @dataclass

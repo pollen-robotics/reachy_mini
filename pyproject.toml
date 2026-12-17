@@ -74,7 +74,10 @@ placo_kinematics = [
     "tornado>=6.6; sys_platform != 'win32'", # security floor for meshcat transitive dependency
 ]
 rerun = ["rerun-sdk>=0.29.0,<=0.31.3"]
+# Robot-side code of JS apps runs under Deno (apps/js_runtime.py).
+js-apps = ["deno>=2.9.7,<3"]
 wireless-version = [
+    "reachy_mini[js-apps]",
     "semver>=3,<4",
     "nmcli>=1.5; sys_platform == 'linux'",
     # Sealed BLE WiFi provisioning (wifi_config.py) does X25519 + HKDF +

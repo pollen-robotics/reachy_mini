@@ -116,6 +116,7 @@ class GStreamerAudio(AudioBase):
 
         self._head_wobbler: Optional[HeadWobbler] = None
 
+        self._closed = False
         self._loop = GLib.MainLoop()
         self._thread_bus_calls = Thread(target=lambda: self._loop.run(), daemon=True)
         self._thread_bus_calls.start()
@@ -658,8 +659,20 @@ class GStreamerAudio(AudioBase):
             wobbler.stop()
         self._doa.close()
 
-    def __del__(self) -> None:
-        """Ensure GStreamer resources are released."""
+    def close(self) -> None:
+        """Release everything, the bus thread and watch included.
+
+        Until then they hold the object, so ``__del__`` alone never runs:
+        a long-lived process that opens audio more than once (the daemon,
+        for robot apps) must call this.
+        """
+        if self._closed:
+            return
+        self._closed = True
         self.cleanup()
         self._loop.quit()
         self._bus.remove_watch()
+
+    def __del__(self) -> None:
+        """Ensure GStreamer resources are released."""
+        self.close()

@@ -8,8 +8,11 @@ Incoming JSON-RPC frames from any client transport (WebRTC DataChannel,
   set (list / install / remove / update, as background jobs whose progress is
   pushed as ``apps.job_progress`` notifications; check_update reports the
   installed version, whether the Hub has a newer one, and a running update)
-  and the startup app the antennas launch. This *is* the "apps API"
-  exposed over WebRTC, for clients that can't reach the LAN-only REST API.
+  and the startup app the robot starts on its own, with its triggers (boot,
+  antenna touch). Installing a JS app's Space keeps its robot module on the
+  robot; it is then started, listed, updated and removed by name like a Python
+  app. This *is* the "apps API" exposed over WebRTC, for clients that can't
+  reach the LAN-only REST API.
 * ``nfc.*`` — handled locally against the optional NFC reader, like the
   ``/api/nfc`` routes except ``dump``, which stays LAN-only.
 * anything else (e.g. ``conversation.*``) — relayed to the running app's
@@ -20,6 +23,11 @@ Incoming JSON-RPC frames from any client transport (WebRTC DataChannel,
 
 The relay runs on the daemon's main asyncio loop (where the AppManager and the
 app WS client live); transports schedule :meth:`handle` onto it.
+
+A robot module whose manifest says ``"lifetime": "session"`` lives as long as
+someone uses it: the relay counts the peers attached to it (the one that
+started it, and any that call ``app.*`` on it) and stops it
+:data:`SESSION_GRACE_S` after the last one disconnects, unless one comes back.
 """
 
 from __future__ import annotations
@@ -35,14 +43,18 @@ from pydantic import ValidationError
 from websockets.asyncio.client import ClientConnection, connect
 
 from reachy_mini.apps import AppInfo, SourceKind
-from reachy_mini.apps.manager import AppManager, AppState
+from reachy_mini.apps.js_manifest import Lifetime, parse_manifest
+from reachy_mini.apps.manager import AppManager, AppState, RunningApp
 from reachy_mini.apps.sources import app_update_checker, local_common_venv
-from reachy_mini.apps.sources.hf_space import get_python_app_info
+from reachy_mini.apps.sources.hf_space import get_installable_app_info
 from reachy_mini.daemon import nfc_switch, startup_app_config
 from reachy_mini.daemon.app import bg_job_register
 from reachy_mini.daemon.app.startup_app import (
+    CONVERSATION_APP_NAME,
     apply_startup_app,
+    default_to_conversation_app,
     ensure_startup_app_installed,
+    forget_startup_app,
 )
 from reachy_mini.daemon.utils import get_ip_address
 from reachy_mini.io.jsonrpc import (
@@ -74,6 +86,10 @@ _CONNECT_TIMEOUT_S = 5.0
 # Notification pushed for every line / the end of an install, remove or update
 # job: {job_id, command, status, line, final}.
 JOB_PROGRESS_METHOD = "apps.job_progress"
+
+# How long a session-lifetime robot module outlives its last client: enough
+# for a phone to reconnect after a network switch or a backgrounded tab.
+SESSION_GRACE_S = 15.0
 
 
 class JsonRpcRelay:
@@ -126,11 +142,21 @@ class JsonRpcRelay:
         # Each frame is its own coroutine, so without it a double tap passes
         # the checks twice while the first one awaits.
         self._job_start_lock = asyncio.Lock()
+        # Session-lifetime robot module: the app instance it applies to, the
+        # peers attached to it, and the pending stop once none is left.
+        self._session_app: Optional[RunningApp] = None
+        self._session_peers: set[str] = set()
+        self._session_stop: Optional[asyncio.Task[None]] = None
 
     # -- entry point -------------------------------------------------------
 
-    async def handle(self, raw: str, reply: Reply) -> None:
-        """Route one incoming frame; ``reply`` sends a response to its sender."""
+    async def handle(
+        self, raw: str, reply: Reply, peer_id: Optional[str] = None
+    ) -> None:
+        """Route one incoming frame; ``reply`` sends a response to its sender.
+
+        ``peer_id`` identifies the sender's WebRTC session, when it has one.
+        """
         try:
             req = parse_request(raw)
         except JsonRpcError as e:
@@ -139,10 +165,12 @@ class JsonRpcRelay:
 
         try:
             if req.namespace == "apps":
-                await self._handle_apps(req, reply)
+                await self._handle_apps(req, reply, peer_id)
             elif req.namespace == "nfc":
                 await self._handle_nfc(req, reply)
             else:
+                if req.namespace == "app" and peer_id is not None:
+                    self._attach_session_peer(peer_id)
                 await self._relay_to_app(req, reply)
         except JsonRpcError as e:
             if not req.is_notification:
@@ -154,7 +182,74 @@ class JsonRpcRelay:
 
     async def aclose(self) -> None:
         """Close the app connection and fail any pending calls."""
+        self._clear_session()
         await self._drop_app_ws()
+
+    def peer_closed(self, peer_id: str) -> None:
+        """Forget a WebRTC peer that went away (call on the relay's loop)."""
+        if not self._session_tracks_running_app():
+            self._clear_session()
+            return
+        self._session_peers.discard(peer_id)
+        if self._session_peers or self._session_stop is not None:
+            return
+        app = self._session_app
+        assert app is not None
+        self.logger.info(
+            "last client of %s left; stopping it in %.0f s unless one returns",
+            app.status.info.name,
+            SESSION_GRACE_S,
+        )
+        self._session_stop = asyncio.create_task(self._stop_session_app(app))
+
+    # -- session-lifetime robot modules -------------------------------------
+
+    def _session_tracks_running_app(self) -> bool:
+        app = self._session_app
+        return app is not None and app is self._apps.current_app
+
+    def _attach_session_peer(self, peer_id: str) -> None:
+        if not self._session_tracks_running_app():
+            return
+        self._session_peers.add(peer_id)
+        if self._session_stop is not None:
+            self._session_stop.cancel()
+            self._session_stop = None
+
+    def _follow_session(self, peer_id: Optional[str]) -> None:
+        """Tie the app just started to ``peer_id`` if its manifest says so."""
+        self._clear_session()
+        app = self._apps.current_app
+        if app is None or peer_id is None:
+            return
+        info = app.status.info
+        if info.source_kind != SourceKind.JS_BUNDLE:
+            return
+        if parse_manifest(info.extra["manifest"]).lifetime is Lifetime.SESSION:
+            self._session_app = app
+            self._session_peers = {peer_id}
+
+    def _clear_session(self) -> None:
+        if self._session_stop is not None:
+            self._session_stop.cancel()
+        self._session_app = None
+        self._session_peers = set()
+        self._session_stop = None
+
+    async def _stop_session_app(self, app: RunningApp) -> None:
+        await asyncio.sleep(SESSION_GRACE_S)
+        self._session_stop = None
+        if app is not self._apps.current_app or self._session_peers:
+            return
+        self._clear_session()
+        if not self._apps.is_app_running():
+            return
+        self.logger.info("stopping %s: no client left", app.status.info.name)
+        try:
+            await self._apps.stop_current_app()
+        except RuntimeError as e:
+            # Already stopping (another client asked meanwhile).
+            self.logger.info("session stop of %s: %s", app.status.info.name, e)
 
     # -- apps.* (daemon-local) --------------------------------------------
 
@@ -168,7 +263,9 @@ class JsonRpcRelay:
             return None
         return get_ip_address()
 
-    async def _handle_apps(self, req: RpcRequest, reply: Reply) -> None:
+    async def _handle_apps(
+        self, req: RpcRequest, reply: Reply, peer_id: Optional[str] = None
+    ) -> None:
         verb = req.method.split(".", 1)[1] if "." in req.method else ""
         if verb == "start":
             name = req.params.get("name")
@@ -188,6 +285,8 @@ class JsonRpcRelay:
             except RuntimeError as e:
                 # start_app raises when an app already holds the robot slot.
                 raise JsonRpcError(str(e), reason="already_running") from e
+            # An installed JS app may be a session one.
+            self._follow_session(peer_id)
             result: Any = _status_dict(status)
         elif verb == "stop":
             try:
@@ -199,12 +298,16 @@ class JsonRpcRelay:
         elif verb == "restart":
             if not self._apps.is_app_running():
                 raise JsonRpcError("No app is currently running", reason="not_running")
+            session = self._session_tracks_running_app()
             try:
                 status = await self._apps.restart_current_app(keep_remote=True)
             except RuntimeError as e:
                 # The stop went through but the start did not (another client
                 # took the slot meanwhile): the app is now stopped.
                 raise JsonRpcError(str(e), reason="already_running") from e
+            if session:
+                # Same module, new process: its clients stay attached.
+                self._session_app = self._apps.current_app
             result = _status_dict(status)
         elif verb == "list_installed":
             installed = await self._apps.list_available_apps(SourceKind.INSTALLED)
@@ -246,6 +349,11 @@ class JsonRpcRelay:
             # other RPCs (apps.status polling, ...) keep answering.
             self._inline_installs += 1
             try:
+                # Only a real install of it gets the default, not a no-op.
+                was_installed = name == CONVERSATION_APP_NAME and any(
+                    a.name == name
+                    for a in await self._apps.list_available_apps(SourceKind.INSTALLED)
+                )
                 installed_ok = await ensure_startup_app_installed(self._apps, name)
             finally:
                 self._inline_installs -= 1
@@ -255,11 +363,23 @@ class JsonRpcRelay:
                     "or the install failed — see the daemon logs)",
                     reason="install_failed",
                 )
+            if (
+                name == CONVERSATION_APP_NAME
+                and not was_installed
+                and self._daemon is not None
+                and self._daemon.wireless_version
+            ):
+                # The first conversation installs it: the antennas start the
+                # next one, without waiting for a reboot.
+                await default_to_conversation_app(self._apps, self._daemon)
             result = {"installed": True}
         elif verb == "status":
             result = self._current_status_dict()
         elif verb == "get_startup":
-            result = {"name": startup_app_config.get_startup_app()}
+            result = {
+                "name": startup_app_config.get_startup_app(),
+                "triggers": startup_app_config.get_startup_app_triggers(),
+            }
         elif verb == "set_startup":
             result = await self._set_startup(req)
         else:
@@ -279,10 +399,10 @@ class JsonRpcRelay:
                 code=-32602,
             )
         self._ensure_no_active_job()
-        app = await get_python_app_info(space_id)
+        app = await get_installable_app_info(space_id)
         if app is None:
             raise JsonRpcError(
-                f"{space_id!r} is not a reachable Reachy Mini Python app",
+                f"{space_id!r} is not a reachable Reachy Mini app",
                 reason="not_found",
             )
         # Reinstalling would swap the files under a live process; refuse like
@@ -309,7 +429,7 @@ class JsonRpcRelay:
                     f"{name!r} is the startup app; unset it before removing it",
                     reason="startup_app",
                 )
-            await apply_startup_app(self._apps, self._daemon, None)
+            await forget_startup_app(self._apps, self._daemon)
         # Again, as in update: _ensure_not_running may have awaited.
         self._ensure_no_active_job()
         job_id = bg_job_register.run_command(
@@ -320,7 +440,12 @@ class JsonRpcRelay:
         return {"job_id": job_id}
 
     async def _set_startup(self, req: RpcRequest) -> dict[str, Any]:
-        """Set (``name``) or clear (``null``) the app the antennas start on wake-up."""
+        """Set (``name``) or clear (``null``) the app the robot starts on its own.
+
+        Optional ``triggers``: what starts it, a list of
+        :data:`~reachy_mini.daemon.startup_app_config.STARTUP_TRIGGERS`;
+        omitted, the current choice is kept.
+        """
         # The key is required: a bare {} must not silently clear it.
         name = req.params.get("name", "")
         if name is not None and (not isinstance(name, str) or not name):
@@ -329,13 +454,27 @@ class JsonRpcRelay:
                 reason="invalid_params",
                 code=-32602,
             )
+        triggers = req.params.get("triggers")
+        if triggers is not None and not (
+            isinstance(triggers, list)
+            and all(t in startup_app_config.STARTUP_TRIGGERS for t in triggers)
+        ):
+            raise JsonRpcError(
+                "apps.set_startup's 'triggers' must be a list of "
+                + ", ".join(startup_app_config.STARTUP_TRIGGERS),
+                reason="invalid_params",
+                code=-32602,
+            )
         if self._daemon is None:
             raise JsonRpcError("no daemon to arm the startup app", reason="unavailable")
         try:
-            await apply_startup_app(self._apps, self._daemon, name)
+            await apply_startup_app(self._apps, self._daemon, name, triggers)
         except ValueError as e:
             raise JsonRpcError(str(e), reason="not_installed") from e
-        return {"name": name}
+        return {
+            "name": name,
+            "triggers": startup_app_config.get_startup_app_triggers(),
+        }
 
     # -- apps.check_update / apps.update ----------------------------------
 
@@ -370,8 +509,12 @@ class JsonRpcRelay:
 
         ``name`` is the ``reachy_mini_apps`` entry-point name, which need not
         match the distribution name (a Space can ship a package named
-        otherwise), so look the entry point up first.
+        otherwise), so look the entry point up first. A JS app has no
+        distribution: its version is the Space commit it was installed from.
         """
+        js_app = self._apps.js_installed.get(name)
+        if js_app is not None:
+            return (js_app.space_sha or js_app.sha256 or js_app.site or "")[:7]
         site_packages = local_common_venv.get_app_site_packages(
             name, self._apps.wireless_version, self._apps.desktop_app_daemon
         )
@@ -759,6 +902,7 @@ def _installed_dict(app: AppInfo, lan_host: str | None = None) -> dict[str, Any]
     card = extra.get("cardData")
     card = card if isinstance(card, dict) else {}
     space_id = extra.get("id")
+    js = extra.get("js")
     return {
         "name": app.name,
         "description": app.description or card.get("short_description") or "",
@@ -769,6 +913,11 @@ def _installed_dict(app: AppInfo, lan_host: str | None = None) -> dict[str, Any]
         "private": bool(extra.get("private")),
         "custom_app_url": extra.get("custom_app_url"),
         "custom_app_lan_url": _lan_url(extra.get("custom_app_url"), lan_host),
+        "kind": "js" if js else "python",
+        # A JS app's robot section: what it runs and may reach (None for an
+        # app that is a page only).
+        "robot": js["manifest"].get("robot") if js else None,
+        "sha256": js["sha256"] if js else None,
     }
 
 
@@ -779,10 +928,17 @@ def _job_dict(info: bg_job_register.JobInfo) -> dict[str, Any]:
 def _status_dict(status: Any) -> dict[str, Any]:
     """Serialize an ``AppStatus`` to a plain JSON dict."""
     info = status.info
+    sha256 = (info.extra or {}).get("sha256")
     return {
         "state": str(
             status.state.value if hasattr(status.state, "value") else status.state
         ),
         "error": status.error,
-        "info": {"name": info.name, "description": info.description, "url": info.url},
+        "info": {
+            "name": info.name,
+            "description": info.description,
+            "url": info.url,
+            # A JS robot module: the bundle that runs.
+            **({"sha256": sha256} if isinstance(sha256, str) else {}),
+        },
     }

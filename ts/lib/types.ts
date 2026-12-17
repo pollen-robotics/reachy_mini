@@ -216,6 +216,11 @@ export interface AutoConnectResult {
     isEmbedded: boolean;
     /** Set when `autoConnect()` short-circuited on an already-streaming session. */
     alreadyStreaming?: boolean;
+    /**
+     * Set when the page was served by the robot and connected straight to its
+     * daemon (`connectLan`); there is no central robot id then (`'local'`).
+     */
+    lan?: boolean;
 }
 
 /** Options for the awaitable motion helpers (`wakeUp`, `gotoSleep`). */
@@ -486,6 +491,18 @@ export interface ReachyMiniInstance extends EventTarget {
     logout(): void;
 
     connect(token?: string): Promise<void>;
+    /** Robot-side only: drive the robot over the daemon's loopback app link. */
+    connectLocal(url: string): Promise<void>;
+    /** Drive a robot on the same network over its `/ws/client`, without WebRTC. */
+    connectLan(url: string): Promise<void>;
+    /** Call a JSON-RPC method on the robot or its running app. */
+    rpcCall<T = unknown>(
+        method: string,
+        params?: Record<string, unknown>,
+        opts?: { timeoutMs?: number },
+    ): Promise<T>;
+    /** Subscribe to a JSON-RPC notification; returns an unsubscribe function. */
+    onNotification(method: string, cb: (params: Record<string, unknown>) => void): () => void;
     /**
      * One-shot bring-up: auth → SSE connect → robot selection → session →
      * wake up. The all-in-one entry point that captures the common
