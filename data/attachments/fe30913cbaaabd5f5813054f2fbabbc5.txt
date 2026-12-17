@@ -1,0 +1,2 @@
+INFO     logs_job_68218e27-0127-4700-ba62-570fbce8cfb5:test_bg_job_register.py:93 working
+INFO     logs_job_68218e27-0127-4700-ba62-570fbce8cfb5:bg_job_register.py:102 Job 'test' completed successfully
