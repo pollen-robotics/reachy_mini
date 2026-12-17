@@ -2,6 +2,8 @@
 source /venvs/mini_daemon/bin/activate
 export GST_PLUGIN_PATH=$GST_PLUGIN_PATH:/opt/gst-plugins-rs/lib/aarch64-linux-gnu/:/usr/local/lib/aarch64-linux-gnu/gstreamer-1.0/
 export PATH=$PATH:/opt/uv
+# The robot has no GPU: uv must not pull CUDA torch for apps.
+export UV_TORCH_BACKEND=cpu
 export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/lib/aarch64-linux-gnu/
 export LIBCAMERA_IPA_MODULE_PATH=/usr/local/lib/aarch64-linux-gnu/libcamera/ipa
 export LIBCAMERA_IPA_CONFIG_PATH=/usr/local/share/libcamera/ipa
