@@ -1,2 +1,0 @@
-INFO     logs_job_45c09a8d-5659-4a18-8051-50d0c5a81c49:test_bg_job_register.py:93 working
-INFO     logs_job_45c09a8d-5659-4a18-8051-50d0c5a81c49:bg_job_register.py:102 Job 'test' completed successfully

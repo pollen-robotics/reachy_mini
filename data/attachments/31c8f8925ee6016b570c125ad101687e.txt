@@ -1,0 +1,1 @@
+WARNING  reachy_mini.daemon.app.routers.cache:cache.py:22 Could not clear the uv cache: Command '['uv', 'cache', 'clean']' returned non-zero exit status 2.
