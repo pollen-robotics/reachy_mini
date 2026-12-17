@@ -610,6 +610,21 @@ We only have the led indication for "low battery" when it's time to charge it. (
 </details>
 
 <details>
+<summary><strong>My Wireless switches off as soon as I unplug the power cord</strong></summary>
+
+The robot gets no power from its battery. On a robot you assembled yourself, check the battery connector first: it may not be fully seated, or it may be damaged.
+
+- Open the foot as described in "How to remove the battery" above.
+- Check that the battery is plugged into the power board.
+- Unplug the connector and look at its pins, including the two small pins next to the large power pins. None should be bent or pushed in.
+- Plug it back in firmly, and close the foot without pinching any cable.
+- Leave the robot on the wall plug for at least 30 minutes to charge the battery. With an empty battery, the led is red when you plug the robot in (see "How do I see the battery left?" above).
+
+If the robot still switches off when unplugged, contact the team with photos of the connector.
+
+</details>
+
+<details>
 <summary><strong>The head may touch the body during some official motions</strong></summary>
 
 This behavior is expected and not a hardware or software bug.  
