@@ -53,6 +53,7 @@ This concerns issues like:
 - Motors blinking red or not responding/moving.
 - Motors showing errors like "Overload Error"
 - Missing motors: "No motor found on port", "Missing motor", etc.  
+- The daemon does not start, with `Failed to start daemon: Missing motors: ...` in the daemon logs. This is a motor connection problem, not a network one.  
 
 If you have any of the following symptoms, please refer to the [Motors diagnosis and troubleshooting guide](./troubleshooting/motors_diagnosis.md) for detailed steps to diagnose and fix motor-related issues.  
 

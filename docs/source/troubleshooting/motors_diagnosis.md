@@ -15,6 +15,9 @@ If you have any of the following symptoms, please follow the diagnosis steps bel
 - No error but motors don't respond to commands.
 - Motors showing errors like "Overload Error"
 - Missing motors: "No motor found on port", "Missing motor", etc.
+- The daemon does not start: the app says it couldn't start the daemon, and the daemon logs show a line like `Failed to start daemon: Missing motors: stewart_4, stewart_5, stewart_6`.  
+This is a motor connection problem, not a network one. It can happen on a newly assembled robot when motor cables are not plugged in. Follow the diagnosis below, then **2. Some motors are not detected**.  
+The names map to motor IDs: `body_rotation` is ID 10, `stewart_1` to `stewart_6` are IDs 11 to 16, `right_antenna` and `left_antenna` are IDs 17 and 18.
 
 ### Diagnosis
 - Power on the robot.
