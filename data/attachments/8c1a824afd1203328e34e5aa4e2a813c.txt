@@ -1,0 +1,2 @@
+INFO     logs_job_78992709-d013-416e-90b9-b2072aa77c4e:test_bg_job_register.py:93 working
+INFO     logs_job_78992709-d013-416e-90b9-b2072aa77c4e:bg_job_register.py:102 Job 'test' completed successfully

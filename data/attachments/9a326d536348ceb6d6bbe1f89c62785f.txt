@@ -1,0 +1,2 @@
+INFO     logs_job_e31e5aad-1869-45cc-a70c-e09787d1728d:test_bg_job_register.py:42 working
+INFO     logs_job_e31e5aad-1869-45cc-a70c-e09787d1728d:bg_job_register.py:102 Job 'test' completed successfully

@@ -1,0 +1,1 @@
+{"id":"cab04448f689962a23bbe0c500bef596.d41d8cd98f00b204e9800998ecf8427e","fullName":"tests.unit_tests.test_startup_check_gpio_shutdown#test_scoped_sudo_leaves_the_unit_to_the_image","name":"test_scoped_sudo_leaves_the_unit_to_the_image","status":"passed","testResultsByEnv":{"default":"0d087c9a3475a43e888b0d8ba33c3cfe"}}
