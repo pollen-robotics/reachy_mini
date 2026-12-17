@@ -42,6 +42,23 @@ def fake_target(tmp_path, monkeypatch):
     return target
 
 
+@pytest.fixture(autouse=True)
+def full_sudo(monkeypatch):
+    """Pretend pollen may sudo anything (old and dev images)."""
+    monkeypatch.setattr(sc, "_has_full_sudo", lambda: True)
+
+
+def test_scoped_sudo_leaves_the_unit_to_the_image(fake_target, run_spy, monkeypatch):
+    """Stock images can't sudo cp: skip instead of failing on every boot."""
+    monkeypatch.setattr(sc, "_has_full_sudo", lambda: False)
+    fake_target.write_text("stale unit\n")
+
+    sc.check_and_update_gpio_shutdown_service()
+
+    assert run_spy == []
+    assert fake_target.read_text() == "stale unit\n"
+
+
 def test_packaged_unit_exists_and_points_at_venv_launcher() -> None:
     """The packaged unit ships with the SDK and targets the fleet venv path."""
     content = PACKAGED_UNIT.read_text()
