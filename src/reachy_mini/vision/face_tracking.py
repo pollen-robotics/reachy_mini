@@ -556,11 +556,29 @@ class _DetectionWorker:
                         pipeline.set_state(Gst.State.NULL)
                         self._stop.wait(1.0)
                         continue
-                    feed_lost = False
                     playing = True
                 sample = appsink.try_pull_sample(200 * Gst.MSECOND)
                 if sample is None:
+                    if _feed_ended(pipeline):
+                        # The daemon stopped its camera feed (released, or
+                        # restarting): the pipeline stays PLAYING but the
+                        # appsink returns at once, so reconnect through the
+                        # path above instead of spinning here.
+                        if not feed_lost:
+                            feed_lost = True
+                            logger.warning(
+                                "Face tracker lost the camera feed; reconnecting."
+                            )
+                            # Without frames the last face is stale: report a
+                            # miss so the daemon stops showing it and recentres.
+                            self._publish(detected=False)
+                        pipeline.set_state(Gst.State.NULL)
+                        playing = False
+                        # The head may move while the feed is down: re-acquire.
+                        self._selector = Tracker()
+                        self._stop.wait(1.0)
                     continue
+                feed_lost = False
                 # Cap the detection rate before the frame copy and inference.
                 # The conversion upstream still runs per frame, but on the RPi
                 # that is offloaded to the ISP; the CPU cost lives below here.
@@ -603,6 +621,14 @@ class _DetectionWorker:
             logger.exception("Face tracker crashed.")
         finally:
             pipeline.set_state(Gst.State.NULL)
+
+
+def _feed_ended(pipeline: Gst.Pipeline) -> bool:
+    """Return whether the pipeline's camera feed ended (an error or end of stream)."""
+    message = pipeline.get_bus().pop_filtered(
+        Gst.MessageType.ERROR | Gst.MessageType.EOS
+    )
+    return message is not None
 
 
 def _worker_entry(
