@@ -31,6 +31,59 @@ STAMP_PATH = DAEMON_VENV / ".startup_check_stamp.json"
 
 # systemd unit self-healed on every boot (see check_and_update_gpio_shutdown_service).
 GPIO_SHUTDOWN_UNIT_TARGET = Path("/etc/systemd/system/gpio-shutdown-daemon.service")
+BLUETOOTH_DIR = Path("/bluetooth")
+BLUETOOTH_UNIT = "reachy-mini-bluetooth"
+IMAGE_MANAGED = "the OS image manages it, reflash to update"
+
+
+def _has_full_sudo() -> bool:
+    """Tell whether pollen may sudo any command (pre-June-2026 and dev images).
+
+    Stock images only allow a fixed command list, so the files synced here are
+    the image's job. Keep it so: a unit or root script copied from the
+    pollen-owned venv would give root to any app.
+    """
+    try:
+        return (
+            subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0
+        )
+    except Exception:
+        return False
+
+
+def _restart_bluetooth_if_stale(script: Path) -> None:
+    """Restart the BLE service when its script changed after the service started."""
+    try:
+        started = subprocess.run(
+            [
+                "systemctl",
+                "show",
+                BLUETOOTH_UNIT,
+                "-p",
+                "ExecMainStartTimestamp",
+                "--timestamp=unix",
+                "--value",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        if not started.startswith("@"):  # not running
+            return
+        # ctime, not mtime: uv hardlinks files from its cache with old mtimes.
+        # shortcut: a new hardlink (uv install into another venv) also bumps
+        # ctime and costs one spare restart; hash the script if that ever hurts.
+        if script.stat().st_ctime <= float(started[1:]):
+            return
+        logger.info("Bluetooth service code changed since it started, restarting...")
+        subprocess.run(
+            ["sudo", "systemctl", "restart", BLUETOOTH_UNIT],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except Exception as e:
+        logger.error(f"Could not restart the bluetooth service: {e}")
 
 
 def check_and_fix_venvs_ownership(venvs_path: str = "/venvs") -> bool:
@@ -106,6 +159,8 @@ def check_and_update_bluetooth_service() -> None:
     Compares the source bluetooth_service.py with the installed version at
     /bluetooth/bluetooth_service.py. If they differ, copies the new version
     and restarts the bluetooth service. Also syncs the commands/ folder.
+    Newer images symlink the script to the venv: nothing to copy, just
+    restart the service when the venv copy changed.
     """
     # This file: src/reachy_mini/utils/wireless_version/startup_check.py
     # Target:    src/reachy_mini/daemon/app/services/bluetooth/bluetooth_service.py
@@ -121,9 +176,9 @@ def check_and_update_bluetooth_service() -> None:
     )
     bluetooth_dir = bluetooth_dir.resolve()
     source = bluetooth_dir / "bluetooth_service.py"
-    target = Path("/bluetooth/bluetooth_service.py")
+    target = BLUETOOTH_DIR / "bluetooth_service.py"
     source_commands = bluetooth_dir / "commands"
-    target_commands = Path("/bluetooth/commands")
+    target_commands = BLUETOOTH_DIR / "commands"
 
     if not source.exists():
         logger.warning(f"Source bluetooth service not found at {source}")
@@ -133,7 +188,13 @@ def check_and_update_bluetooth_service() -> None:
     needs_commands_update = False
 
     # Check if bluetooth_service.py needs update
-    if not target.exists():
+    if target.is_symlink():
+        if target.resolve() == source:
+            _restart_bluetooth_if_stale(target)
+        else:  # dangling, or into another venv
+            logger.info(f"{target} links to {os.readlink(target)}, not {source}")
+            needs_update = True
+    elif not target.exists():
         logger.info(f"Bluetooth service not installed at {target}, copying...")
         needs_update = True
     else:
@@ -168,16 +229,25 @@ def check_and_update_bluetooth_service() -> None:
         logger.info("Bluetooth service and commands are up to date")
         return
 
+    if not _has_full_sudo():
+        hint = f" (or once: sudo ln -sf {source} {target})" if needs_update else ""
+        logger.warning(
+            f"Bluetooth service files differ from the packaged ones, {IMAGE_MANAGED}{hint}"
+        )
+        return
+
     try:
         if needs_update:
-            logger.info(f"Copying {source} to {target}")
+            # Keep a symlink a symlink: cp would write through it, or fail if dangling.
+            cmd = ["ln", "-sf"] if target.is_symlink() else ["cp"]
+            logger.info(f"Installing {source} to {target} ({cmd[0]})")
             subprocess.run(
-                ["sudo", "cp", str(source), str(target)],
+                ["sudo", *cmd, str(source), str(target)],
                 check=True,
                 capture_output=True,
                 text=True,
             )
-            logger.info("Successfully copied bluetooth service")
+            logger.info("Successfully installed bluetooth service")
 
         if needs_commands_update:
             logger.info(f"Syncing commands folder to {target_commands}")
@@ -198,7 +268,7 @@ def check_and_update_bluetooth_service() -> None:
         # Restart the bluetooth service
         logger.info("Restarting bluetooth service...")
         subprocess.run(
-            ["sudo", "systemctl", "restart", "reachy-mini-bluetooth"],
+            ["sudo", "systemctl", "restart", BLUETOOTH_UNIT],
             check=True,
             capture_output=True,
             text=True,
@@ -247,6 +317,12 @@ def check_and_update_wireless_launcher() -> None:
             logger.info("Wireless daemon service has changed, updating...")
     except Exception as e:
         logger.error(f"Error comparing service files: {e}")
+        return
+
+    if not _has_full_sudo():
+        logger.warning(
+            f"Wireless daemon service differs from the packaged one, {IMAGE_MANAGED}"
+        )
         return
 
     # Update service file
@@ -359,6 +435,12 @@ def check_and_update_gpio_shutdown_service() -> None:
             return
     else:
         logger.info(f"gpio-shutdown service not installed at {target}, installing...")
+
+    if not _has_full_sudo():
+        logger.warning(
+            f"gpio-shutdown service is missing or differs from the packaged one, {IMAGE_MANAGED}"
+        )
+        return
 
     # Once the copy lands, file equality alone would tell the next boot the work
     # is done, so nothing may stay copied unless every follow-up step succeeded.
