@@ -623,8 +623,8 @@ class Backend:
         small cost whatever the detection rate. Re-applying a stale absolute
         target converges and stops, so no timestamps are needed. A brief
         detection gap holds the last target; a sustained loss returns the aim
-        to neutral, then fades the weight out and hands the head back to the
-        client.
+        to the body's front (roll/pitch 0, yaw = ``target_body_yaw``), then
+        fades the weight out and hands the head back to the client.
         """
         with self._tracking_lock:
             if not self._tracking_enabled:
@@ -672,7 +672,9 @@ class Backend:
                 and now - self._last_face_seen >= self._tracking_lost_timeout
             )
             if face_lost:
-                self._tracking_target_rpy = (0.0, 0.0, 0.0)
+                # Recenter to the body's front, not the room's: with the body
+                # turned, the room's front would pull the body back via IK.
+                self._tracking_target_rpy = (0.0, 0.0, self.target_body_yaw or 0.0)
             if self._tracking_target_rpy is None:
                 return
             if self._tracking_aim_rpy is None:
@@ -696,7 +698,12 @@ class Backend:
                 roll=roll, pitch=pitch, yaw=yaw, degrees=False
             )
             self.ik_required = True
-            if face_lost and all(abs(angle) < 1e-3 for angle in self._tracking_aim_rpy):
+            if face_lost and all(
+                abs(math.remainder(target - current, math.tau)) < 1e-3
+                for current, target in zip(
+                    self._tracking_aim_rpy, self._tracking_target_rpy
+                )
+            ):
                 # Fade the weight out so the head eases back to the client pose.
                 self._tracking_weight *= 1.0 - self._tracking_p
                 if self._tracking_weight < 1e-3:
