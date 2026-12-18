@@ -374,6 +374,7 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
         wireless_version=args.wireless_version,
         desktop_app_daemon=args.desktop_app_daemon,
         daemon=app.state.daemon,
+        daemon_port=args.fastapi_port,
     )
     # Give the daemon a handle back to the app manager so `Daemon.start` can
     # wire the JSON-RPC app relay (apps.* + conversation.* over the DataChannel).
