@@ -39,6 +39,7 @@ def _make_server() -> GstMediaServer:
     server._pipeline_sender = MagicMock()
     server._cam_path = ""
     server._camera_watchdog_source_id = None
+    server._camera_probe_armed = False
     # Stubs for `__del__` -> `close()`.
     server._loop = MagicMock()
     server._bus_sender = MagicMock()

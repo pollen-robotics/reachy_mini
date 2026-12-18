@@ -37,6 +37,7 @@ def _make_server(running: bool = True) -> GstMediaServer:
     server._pipeline_sender = MagicMock()
     server._cam_path = ""
     server._camera_watchdog_source_id = None
+    server._camera_probe_armed = False
     # Stubs for `__del__` -> `close()`.
     server._loop = MagicMock()
     server._bus_sender = MagicMock()
@@ -298,6 +299,7 @@ def test_start_succeeds_once_an_async_start_completes(
 def _with_camera(server: GstMediaServer) -> GstMediaServer:
     server._cam_path = "imx708"
     server._camera_frame_seen = False
+    server._camera_probe_armed = True
     server.camera_failed = False
     server._pipeline_needs_rebuild = False
     server._pipeline_sender.set_state.return_value = ms.Gst.StateChangeReturn.SUCCESS
@@ -393,3 +395,21 @@ def test_stop_cancels_the_first_frame_watchdog(
 
     assert pending in timers["removed"]
     assert server._camera_watchdog_source_id is None
+
+
+def test_start_does_not_arm_the_watchdog_for_a_simulated_camera(
+    timers: Dict[str, List[Any]],
+) -> None:
+    server = _with_camera(_make_server(running=False))
+    server._cam_path = "use_sim"
+    assert server.start() is True
+    assert _watchdogs(timers, server) == []
+
+
+def test_start_does_not_arm_the_watchdog_when_no_probe_was_placed(
+    timers: Dict[str, List[Any]],
+) -> None:
+    server = _with_camera(_make_server(running=False))
+    server._camera_probe_armed = False
+    assert server.start() is True
+    assert _watchdogs(timers, server) == []
