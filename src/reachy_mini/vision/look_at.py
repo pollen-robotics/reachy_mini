@@ -30,29 +30,12 @@ def look_at_world_pose(x: float, y: float, z: float) -> npt.NDArray[np.float64]:
     if target_norm < 1e-12:
         return np.eye(4, dtype=np.float64)
 
+    # Yaw then pitch, never roll: a shortest-arc rotation from +X rolls the head
+    # more the further it turns from the front with its chin up or down.
     target_vector = target_position / target_norm
-    straight_head_vector = np.array([1.0, 0.0, 0.0], dtype=np.float64)
-
-    axis = np.cross(straight_head_vector, target_vector)
-    axis_norm = np.linalg.norm(axis)
-    if axis_norm < 1e-8:
-        if np.dot(straight_head_vector, target_vector) > 0:
-            rot_mat = np.eye(3, dtype=np.float64)
-        else:
-            perp = (
-                np.array([0.0, 1.0, 0.0], dtype=np.float64)
-                if abs(straight_head_vector[0]) < 0.9
-                else np.array([0.0, 0.0, 1.0], dtype=np.float64)
-            )
-            axis = np.cross(straight_head_vector, perp)
-            axis /= np.linalg.norm(axis)
-            rot_mat = R.from_rotvec(np.pi * axis).as_matrix()
-    else:
-        axis /= axis_norm
-        angle = np.arccos(
-            np.clip(np.dot(straight_head_vector, target_vector), -1.0, 1.0)
-        )
-        rot_mat = R.from_rotvec(angle * axis).as_matrix()
+    yaw = np.arctan2(target_vector[1], target_vector[0])
+    pitch = -np.arcsin(np.clip(target_vector[2], -1.0, 1.0))
+    rot_mat = R.from_euler("xyz", [0.0, pitch, yaw]).as_matrix()
 
     target_head_pose = np.eye(4, dtype=np.float64)
     target_head_pose[:3, :3] = rot_mat
