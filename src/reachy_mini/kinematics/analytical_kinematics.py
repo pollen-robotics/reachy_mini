@@ -14,6 +14,7 @@ from numpy.typing import NDArray
 from reachy_mini_rust_kinematics import ReachyMiniRustKinematics
 
 import reachy_mini
+from reachy_mini.kinematics.closest_reachable import ClosestReachable, head_motor_limits
 from reachy_mini.utils.rotation import Rotation as R
 
 # Duplicated for now.
@@ -30,8 +31,21 @@ SLEEP_HEAD_POSE = np.array(
 class AnalyticalKinematics:
     """Reachy Mini Analytical Kinematics class, implemented in Rust with python bindings."""
 
-    def __init__(self, automatic_body_yaw: bool = True) -> None:
-        """Initialize."""
+    def __init__(
+        self,
+        automatic_body_yaw: bool = True,
+        closest_reachable: bool = True,
+        time_budget_s: float = 0.001,
+    ) -> None:
+        """Initialize.
+
+        Args:
+            automatic_body_yaw: let the IK move the body yaw to keep the head within limits.
+            closest_reachable: for a target out of reach, return the joints of the closest
+                reachable pose instead of NaN (see ``closest_reachable.py``).
+            time_budget_s: time given to that search before it returns its best answer.
+
+        """
         assets_root_path: str = str(files(reachy_mini).joinpath("assets/"))
         data_path = assets_root_path + "/kinematics_data.json"
         data = json.load(open(data_path, "rb"))
@@ -62,6 +76,15 @@ class AnalyticalKinematics:
         self.logger = logging.getLogger(__name__)
         # self.logger.setLevel(logging.WARNING)
 
+        self.closest_reachable: ClosestReachable | None = None
+        if closest_reachable:
+            low, high = head_motor_limits(
+                assets_root_path + "/config/hardware_config.yaml"
+            )
+            self.closest_reachable = ClosestReachable(
+                low, high, time_budget_s=time_budget_s
+            )
+
     def ik(
         self,
         pose: Annotated[NDArray[np.float64], (4, 4)],
@@ -72,7 +95,24 @@ class AnalyticalKinematics:
         """Compute the inverse kinematics for a given head pose.
 
         check_collision and no_iterations are not used by AnalyticalKinematics. We keep them for compatibility with the other kinematics engines
+
+        A target out of reach (no answer, or a head motor past its limit) gives the joints
+        of the closest reachable pose when ``closest_reachable`` is on, NaN otherwise.
         """
+        joints = self._solve(pose, body_yaw)
+        if self.closest_reachable is None or self.closest_reachable.reachable(joints):
+            return joints
+        found = self.closest_reachable.search(
+            np.asarray(pose, dtype=np.float64),
+            lambda candidate: self._solve(candidate, body_yaw),
+            float(body_yaw),
+        )
+        return joints if found is None else found[0]
+
+    def _solve(
+        self, pose: Annotated[NDArray[np.float64], (4, 4)], body_yaw: float
+    ) -> Annotated[NDArray[np.float64], (7,)]:
+        """Joints for a head pose, as given by the Rust IK (NaN if out of reach)."""
         _pose = pose.copy()
         _pose[:3, 3][2] += self.head_z_offset
 
