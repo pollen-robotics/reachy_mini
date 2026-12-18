@@ -6,6 +6,8 @@ from typing import Callable, Optional, Tuple
 import numpy as np
 import numpy.typing as npt
 
+from reachy_mini.utils import angle_diff
+from reachy_mini.utils.constants import MAX_HEAD_YAW
 from reachy_mini.utils.rotation import Rotation as R
 
 InterpolationFunc = Callable[[float], npt.NDArray[np.float64]]
@@ -61,11 +63,15 @@ def linear_pose_interpolation(
     target_pose: npt.NDArray[np.float64],
     t: float,
     yaw_as_scalar: bool = False,
+    yaw_references: tuple[float, float] | None = None,
 ) -> npt.NDArray[np.float64]:
     """Linearly interpolate between two poses in 6D space.
 
     Use `yaw_as_scalar` to interpolate yaw as a signed scalar Euler angle instead of along the SO(3) geodesic.
     This keeps the path through the front rather than taking the shortest 3D rotation through +-180° (the back).
+    With `yaw_as_scalar`, `yaw_references` (start, end) takes each end's yaw on the turn nearest to that angle
+    (for a goto, the body yaw at each end), so the head turns the same way as the body. An end past the head
+    yaw limit takes the other turn.
     """
     # Extract rotations
     rot_start = R.from_matrix(start_pose[:3, :3])
@@ -75,6 +81,11 @@ def linear_pose_interpolation(
         # Factor yaw out (outermost factor) and interpolate it as a signed scalar,
         yaw_start = rot_start.as_euler("xyz")[2]
         yaw_end = rot_end.as_euler("xyz")[2]
+        if yaw_references is not None:
+            yaw_start = yaw_references[0] + angle_diff(yaw_start, yaw_references[0])
+            yaw_end = yaw_references[1] + angle_diff(yaw_end, yaw_references[1])
+            if abs(yaw_end) > MAX_HEAD_YAW:
+                yaw_end -= np.sign(yaw_end) * 2 * np.pi
         yaw_interp = yaw_start + (yaw_end - yaw_start) * t
         res_start = R.from_euler("z", -yaw_start) * rot_start
         res_end = R.from_euler("z", -yaw_end) * rot_end

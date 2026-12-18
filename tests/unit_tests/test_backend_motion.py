@@ -239,3 +239,120 @@ async def test_async_goto_sleep_error(sim_backend, sim_commands) -> None:
     resp = send_response.call_args.args[0]
     assert resp["command"] == "goto_sleep"
     assert resp["error"] == "boom"
+
+
+@pytest.mark.parametrize(
+    "start_head_deg, start_body_deg, end_head_deg, end_body_deg",
+    [
+        (
+            180.1,
+            134.0,
+            0.0,
+            0.0,
+        ),  # back home from the issue #1640 state (was a 198 deg body jump)
+        (0.0, 0.0, 190.0, 134.0),  # to the issue #1640 state (was a 196 deg body jump)
+        (
+            200.0,
+            160.0,
+            0.0,
+            0.0,
+        ),  # wake_up / goto_sleep from a head past 180 (was 185 deg)
+        (-180.1, -134.0, 0.0, 0.0),
+    ],
+)
+def test_goto_past_180_keeps_the_body_continuous(
+    sim_backend, start_head_deg, start_body_deg, end_head_deg, end_body_deg
+) -> None:
+    """A goto sampled through the daemon's IK: the commanded body yaw never jumps."""
+    from reachy_mini.motion.goto import GotoMove
+    from reachy_mini.utils import create_head_pose
+    from reachy_mini.utils.interpolation import InterpolationTechnique
+
+    sim_backend.set_automatic_body_yaw(True)
+    start = create_head_pose(yaw=start_head_deg, degrees=True)
+    # Reach the start the way an app would: head and body together, from home.
+    for s in np.linspace(0.0, 1.0, 100):
+        sim_backend.update_target_head_joints_from_ik(
+            pose=create_head_pose(yaw=start_head_deg * s, degrees=True),
+            body_yaw=np.deg2rad(start_body_deg * s),
+        )
+    assert np.rad2deg(sim_backend.target_head_joint_positions[0]) == pytest.approx(
+        min(start_body_deg, 160.0)
+        if start_body_deg > 0
+        else max(start_body_deg, -160.0),
+        abs=1e-6,
+    )
+    goto = GotoMove(
+        start_head_pose=start,
+        target_head_pose=create_head_pose(yaw=end_head_deg, degrees=True),
+        start_antennas=np.zeros(2),
+        target_antennas=None,
+        start_body_yaw=float(sim_backend.target_head_joint_positions[0]),
+        target_body_yaw=np.deg2rad(end_body_deg),
+        duration=1.0,
+        method=InterpolationTechnique.MIN_JERK,
+    )
+    bodies = []
+    for t in np.linspace(0.0, 1.0, 201):
+        pose, _, body_yaw = goto.evaluate(t)
+        sim_backend.update_target_head_joints_from_ik(pose=pose, body_yaw=body_yaw)
+        bodies.append(np.rad2deg(sim_backend.target_head_joint_positions[0]))
+    assert np.max(np.abs(np.diff(bodies))) < 3.0
+    assert bodies[-1] == pytest.approx(end_body_deg, abs=1e-6)
+
+
+def test_joint_targets_restart_the_continuous_head_yaw(sim_backend) -> None:
+    """Torque on pins the joints where a hand left them: the next pose must not flip the body (#1640)."""
+    from reachy_mini.kinematics import AnalyticalKinematics
+    from reachy_mini.utils import create_head_pose
+
+    sim_backend.set_automatic_body_yaw(True)
+    sim_backend.update_target_head_joints_from_ik(pose=np.eye(4), body_yaw=0.0)
+    # Body turned to 150 deg and head to 200 deg by hand, then torque on.
+    pinned = AnalyticalKinematics().ik(
+        create_head_pose(yaw=200, degrees=True), body_yaw=np.deg2rad(150)
+    )
+    sim_backend.set_target_head_joint_positions(pinned)
+    sim_backend.update_target_head_joints_from_ik(
+        pose=create_head_pose(yaw=200, degrees=True), body_yaw=np.deg2rad(150)
+    )
+    assert np.rad2deg(sim_backend.target_head_joint_positions[0]) == pytest.approx(
+        150.0
+    )
+
+
+def test_goto_starts_where_the_head_is(sim_backend) -> None:
+    """A request spun past the limit, then a goto home: it gets home (#1640).
+
+    On a real robot the body settles a few degrees short of its target, so the
+    goto must read the head where it is, not on the turn of the old request.
+    """
+    import asyncio
+
+    from reachy_mini.kinematics import AnalyticalKinematics
+    from reachy_mini.utils import create_head_pose
+
+    sim_backend.set_automatic_body_yaw(True)
+    for h in np.arange(0.0, 400.01, 2.0):
+        sim_backend.update_target_head_joints_from_ik(
+            pose=create_head_pose(yaw=h, degrees=True), body_yaw=0.0
+        )
+    # Held at the limit, the body 7 deg short of its 160 deg target.
+    present = AnalyticalKinematics().ik(
+        create_head_pose(yaw=218, degrees=True), body_yaw=np.deg2rad(153)
+    )
+    sim_backend.update_head_kinematics_model(present, np.zeros(2))
+    moves = []
+
+    async def capture(move, **kwargs):
+        moves.append(move)
+
+    sim_backend.play_move = capture
+    asyncio.run(sim_backend.goto_target(head=np.eye(4), body_yaw=0.0, duration=1.0))
+    bodies = []
+    for t in np.linspace(0.0, 1.0, 201):
+        pose, _, body_yaw = moves[0].evaluate(t)
+        sim_backend.update_target_head_joints_from_ik(pose=pose, body_yaw=body_yaw)
+        bodies.append(np.rad2deg(sim_backend.target_head_joint_positions[0]))
+    assert np.max(np.abs(np.diff(bodies))) < 3.0
+    assert bodies[-1] == pytest.approx(0.0, abs=1e-6)

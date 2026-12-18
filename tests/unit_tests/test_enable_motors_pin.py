@@ -30,6 +30,8 @@ def _build_backend_with_stale_state() -> tuple[RobotBackend, dict]:
     b._current_head_operation_mode = 3  # position control
     b._current_antennas_operation_mode = 3
     b._torque_enabled = False
+    b.kinematics_engine = "AnalyticalKinematics"
+    b.head_kinematics = MagicMock()
 
     # Stale Cartesian + joint state (what would be there after a goto-base
     # followed by disable_motors + manual hand movement).
