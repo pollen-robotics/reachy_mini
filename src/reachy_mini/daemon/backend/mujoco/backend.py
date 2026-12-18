@@ -236,6 +236,10 @@ class MujocoBackend(Backend):
                 )
                 self.current_head_pose = self.get_mj_present_head_pose()
 
+                # Same place as in the robot loop: consume the latest face
+                # observation before IK, so head tracking works in simulation.
+                self.step_head_tracking()
+
                 # Update the target head joint positions from IK if necessary
                 # - does nothing if the targets did not change
                 if self.ik_required:
