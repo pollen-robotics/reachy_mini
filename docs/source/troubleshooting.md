@@ -387,6 +387,9 @@ Adjust the `192.168.1.` prefix to match your network.
 Many conference and hotel WiFi networks enable **client isolation**, which prevents devices on the same network from communicating with each other. Symptoms: both devices are connected to WiFi, both have IP addresses on the same subnet, but they cannot reach each other's HTTP endpoints.
 
 **Workaround:** Use a mobile phone hotspot. Connect both the robot and your computer to the hotspot. This provides a simple network where devices can see each other.
+On an iPhone, turn on **Maximize Compatibility** in **Settings > Personal Hotspot**: without it, devices on the hotspot may not be able to reach each other.
+
+If you travel often, a travel router set up as a repeater for the hotel WiFi also works, and the robot keeps the same WiFi settings everywhere.
 
 Alternatively, use a USB-C-to-Ethernet adapter and an Ethernet cable to connect directly to the robot (Wireless version).
 
