@@ -85,6 +85,10 @@ If the issue persists, please contact support.
 If you are 100% sure the connection is okay, it can also be a motor not flashed properly. Please refer to the **Flashing issue** section below.
 
 - If motors with successive IDs are missing (e.g., motors 1-2-3, or 4-5-6, or 17-18 are missing), check the physical connections between the power board in the foot and the motors 3 and 4. If the problem occurs on 17-18, check the connexion between "R" motor and the pcb board in the head.
+  1. At power-up, every motor blinks once. Missing motors that don't light up at all get no power or data through the cable before them.
+  2. Open the black base and check that this cable is plugged in at both ends: it is the one that most often comes loose. Leave it enough slack so it doesn't pull when the body moves.
+  3. Try one of the spare cables shipped with the robot in its place.
+  4. If the motors are still missing with a spare cable, contact support: one of the motors may need to be replaced.
 
 - If **two motors are missing** but the connection is okay, then maybe you got two same motors ID in your kit. Three is very unlikely. Check the "Flashing issue" section below.
 
