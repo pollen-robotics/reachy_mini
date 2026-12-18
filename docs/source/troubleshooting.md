@@ -640,6 +640,18 @@ Here are a few references if you are looking for a replacement for your micropho
 
 </details>
 
+<details>
+<summary><strong>The black latch of the camera connector popped out, or the camera cable no longer fits</strong></summary>
+
+This can happen during assembly, when plugging the camera ribbon cable behind the eyes. Don't force the cable into the connector.
+
+The latch is a pressure fit: tape will probably not hold it in place.
+
+- **Get a replacement part:** this is a broken part, see "Warranty" under Shipping & Warranty below. Send an email to sales@pollen-robotics.com with photos of the connector, your receipt or invoice number and your full name.
+- **Replace the camera yourself, if you are comfortable with it:** the camera is a standard Raspberry Pi Camera Module 3 Wide (Sony IMX708, see the [hardware page](./platforms/reachy_mini/hardware.md)). A user whose latch broke replaced it with this module and the camera worked.
+
+</details>
+
 
 ## 🐍 SDK, Apps & Programming
 
