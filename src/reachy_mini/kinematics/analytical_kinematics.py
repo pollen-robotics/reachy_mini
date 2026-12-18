@@ -82,12 +82,20 @@ class AnalyticalKinematics:
             # stay within the mechanical limits (max_body_yaw)
             # additionally it makes sure the the relative yaw between the body and the head
             # stays within the mechanical limits (max_relative_yaw)
-            reachy_joints = self.kin.inverse_kinematics_safe(
-                _pose.tolist(),
-                body_yaw=body_yaw,
+            #
+            # The body yaw is selected here rather than by
+            # inverse_kinematics_safe so the head/body difference is wrapped
+            # before clamping. Without the wrap, a head target just past
+            # +/-180 deg is read as being ~360 deg away from the body and the
+            # body flips to the opposite side (see #1640).
+            safe_body_yaw = self._safe_body_yaw(
+                _pose,
+                body_yaw,
                 max_relative_yaw=np.deg2rad(65),
                 max_body_yaw=np.deg2rad(160),
             )
+            stewart_joints = self.kin.inverse_kinematics(_pose.tolist(), safe_body_yaw)
+            reachy_joints = [safe_body_yaw] + stewart_joints
         else:
             # direct inverse kinematics solution with given body yaw
             # it does not modify the body yaw
@@ -95,6 +103,29 @@ class AnalyticalKinematics:
             reachy_joints = [body_yaw] + stewart_joints
 
         return np.array(reachy_joints)
+
+    @staticmethod
+    def _safe_body_yaw(
+        pose: Annotated[NDArray[np.float64], (4, 4)],
+        body_yaw: float,
+        max_relative_yaw: float,
+        max_body_yaw: float,
+    ) -> float:
+        """Pick a body yaw that keeps the head-body difference within limits."""
+        # Same convention as ReachyMiniRustKinematics::inverse_kinematics_safe:
+        # its internal body target and the platform yaw are the negated joint
+        # yaw.
+        body_yaw_target = -body_yaw
+        current_yaw = float(np.arctan2(pose[0, 1], pose[0, 0]))
+        relative_yaw = body_yaw_target - current_yaw
+        # Wrap to (-pi, pi] so a head crossing +/-180 deg stays close to the
+        # body instead of looking almost a full turn away.
+        relative_yaw = (relative_yaw + np.pi) % (2.0 * np.pi) - np.pi
+        body_yaw_target -= relative_yaw - float(
+            np.clip(relative_yaw, -max_relative_yaw, max_relative_yaw)
+        )
+        body_yaw_target = float(np.clip(body_yaw_target, -max_body_yaw, max_body_yaw))
+        return -body_yaw_target
 
     def fk(
         self,
