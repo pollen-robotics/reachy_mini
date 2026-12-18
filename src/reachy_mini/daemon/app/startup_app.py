@@ -1,7 +1,9 @@
-"""Helpers for daemon startup-app installation and idle antenna launch."""
+"""Helpers for daemon startup-app installation and idle launch (antenna, wake word)."""
 
 import asyncio
+import concurrent.futures
 import logging
+import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -19,6 +21,7 @@ from reachy_mini.io.protocol import MotorControlMode
 
 if TYPE_CHECKING:
     from reachy_mini.daemon.daemon import Daemon
+    from reachy_mini.media.wake_word import WakeWordDetector
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +34,7 @@ STARTUP_APP_ANTENNA_MOTION_EPS_RAD = 0.02
 STARTUP_APP_ANTENNA_SETTLE_POLLS = 5
 CONVERSATION_APP_NAME = "reachy_mini_conversation_app"
 POST_UPDATE_CHECK_TIMEOUT_S = 3.0
+WAKE_WORD_START_RETRY_S = 60.0
 
 
 async def ensure_startup_app_installed(app_manager: AppManager, name: str) -> bool:
@@ -219,17 +223,18 @@ async def start_startup_app_if_idle(
     app_manager: AppManager,
     daemon: "Daemon",
     name: str,
+    source: str = "antenna touch",
 ) -> bool:
     """Start the startup app only if the managed app slot is still free."""
     if not _startup_app_slot_is_free(app_manager, daemon):
         return False
 
     try:
-        logger.info(f"Auto-starting app from antenna touch: {name}")
+        logger.info(f"Auto-starting app from {source}: {name}")
         await app_manager.start_app(name, evict_remote=False)
         return True
     except Exception as e:
-        logger.error(f"Failed to auto-start app '{name}' from antenna touch: {e}")
+        logger.error(f"Failed to auto-start app '{name}' from {source}: {e}")
         return False
 
 
@@ -237,6 +242,7 @@ async def wake_or_start_startup_app_if_idle(
     app_manager: AppManager,
     daemon: "Daemon",
     name: str,
+    source: str = "antenna touch",
 ) -> bool:
     """Wake a sleeping idle robot, then start the startup app if still idle."""
     if not _startup_app_slot_is_free(app_manager, daemon):
@@ -254,7 +260,7 @@ async def wake_or_start_startup_app_if_idle(
             # Already up: just ack the touch with the wake sound.
             backend.play_sound("wake_up.wav")
         else:
-            logger.info(f"Waking up from antenna touch before starting app: {name}")
+            logger.info(f"Waking up from {source} before starting app: {name}")
             backend.set_motor_control_mode(MotorControlMode.Enabled)
             # force: the predicate above already ruled a wake is due, and the
             # set_motor_control_mode may have satisfied wake_up's own check.
@@ -266,9 +272,9 @@ async def wake_or_start_startup_app_if_idle(
             if not _startup_app_slot_is_free(app_manager, daemon):
                 return True
 
-        return await start_startup_app_if_idle(app_manager, daemon, name)
+        return await start_startup_app_if_idle(app_manager, daemon, name, source)
     except Exception as e:
-        logger.error(f"Failed to wake/start app '{name}' from antenna touch: {e}")
+        logger.error(f"Failed to wake/start app '{name}' from {source}: {e}")
         return False
 
 
@@ -433,3 +439,71 @@ async def arm_startup_app_at_boot(
                 watch_antennas_for_startup_app(app_manager, daemon, name)
             )
             logger.info(f"Startup app antenna watcher started for app: {name}")
+
+
+def make_wake_word_detector(
+    app_manager: AppManager,
+    daemon: "Daemon",
+    loop: asyncio.AbstractEventLoop,
+    **detector_kwargs: Any,
+) -> "WakeWordDetector":
+    """Build the voice twin of the antenna watcher: the wake word starts the startup app.
+
+    The startup app is read when the word is heard, so changing it at runtime
+    needs no re-arming. Inference only runs while one is set and the slot is free.
+    """
+    from reachy_mini.media.wake_word import WakeWordDetector
+
+    pending: list[concurrent.futures.Future[bool]] = []
+    cached_app = startup_app_config.get_startup_app()
+    cached_at = time.monotonic()
+
+    def startup_app() -> str | None:
+        # The config is a file read; the capture thread asks ~50 times a second.
+        nonlocal cached_app, cached_at
+        if time.monotonic() - cached_at > 1.0:
+            cached_app = startup_app_config.get_startup_app()
+            cached_at = time.monotonic()
+        return cached_app
+
+    def on_detection() -> None:
+        name = startup_app()
+        if not name or (pending and not pending[0].done()):
+            return  # a previous wake + start is still running
+        pending[:] = [
+            asyncio.run_coroutine_threadsafe(
+                wake_or_start_startup_app_if_idle(
+                    app_manager, daemon, name, "wake word"
+                ),
+                loop,
+            )
+        ]
+
+    def should_listen() -> bool:
+        return startup_app() is not None and _startup_app_slot_is_free(
+            app_manager, daemon
+        )
+
+    def card_speech() -> bool | None:
+        backend = daemon.backend
+        snapshot = backend.read_doa() if backend is not None else None
+        return None if snapshot is None else snapshot.speech_detected
+
+    return WakeWordDetector(
+        on_detection=on_detection,
+        should_listen=should_listen,
+        card_speech=card_speech,
+        **detector_kwargs,
+    )
+
+
+async def start_wake_word_detector(
+    detector: "WakeWordDetector", retry_s: float = WAKE_WORD_START_RETRY_S
+) -> None:
+    """Start the detector, retrying until it works.
+
+    A fresh robot often boots before Wi-Fi is set up, so the first model
+    download fails; without a retry the wake word would stay off until reboot.
+    """
+    while not await asyncio.to_thread(detector.start):
+        await asyncio.sleep(retry_s)
