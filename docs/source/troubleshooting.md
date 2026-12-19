@@ -267,6 +267,23 @@ You do not need to install them.
 </details>
 
 <details>
+<summary><strong>The app can't finish the setup or connect, but my Reachy Mini Wireless is on Wi-Fi</strong></summary>
+
+A setup that fails in the app ("Can't reach", "Something went wrong", no robot in the list) is not always a network problem: the robot software (the daemon) may be running but in an error state, for example because it can't find the motors. The app's daemon logs may not show this error.
+
+Check the daemon status from a computer or phone on the same network: open `http://<robot IP>:8000/api/daemon/status` (the IP address works when `reachy-mini.local` doesn't resolve).
+
+If `"state"` is `"error"` and the `"error"` field says that no motors were detected (for example "No motors detected. Check if the power supply is connected and turned on!"), the problem is the motors, not the network:
+
+* **Power supply:** check that it is plugged in and the robot is switched on.
+* **Motor LEDs:** at power-on, look through the gap between the head and the body, where the rods are visible. Each motor's LED blinks red once. This only means the motors get power, not that the robot can talk to them.
+* **Cables:** check the connections in the head and in the foot (remove the black base to reach them). Cables often come loose after the first assembly when they are routed too tightly.
+
+Then restart the robot and check the status again. If some motors are still missing, see the [Motors diagnosis and troubleshooting guide](./troubleshooting/motors_diagnosis.md).
+
+</details>
+
+<details>
 <summary><strong>Do I need to start the daemon manually?</strong></summary>
 
 **NO** 
