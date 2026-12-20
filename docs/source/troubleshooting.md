@@ -871,6 +871,24 @@ sudo alsactl store "$CARD"
 
 This is a [known issue](https://www.xmos.com/documentation/XM-014888-PC/html/modules/fwk_xvf/doc/user_guide/02_setting_up_the_hardware.html#low-volume-of-playback-audio-on-linux-for-project-ua) of the XVF3800 based sound card.
 
+**No sound at all:** `PCM,1` may be muted. Run `amixer -c "$CARD" scontents`: if `PCM,1` shows `[off]`, unmute it and save:
+```bash
+amixer -c "$CARD" sset 'PCM',1 100% unmute
+sudo alsactl store "$CARD"
+```
+
+**Test the speaker and the microphone directly through ALSA** (on a Wireless, on the robot). Stop the daemon first, otherwise the device is busy:
+```bash
+sudo systemctl stop reachy-mini-daemon.service
+# speaker: you should hear a 440 Hz tone
+speaker-test -D plughw:$CARD,0 -t sine -f 440 -c 2 -s 1
+# microphone: the level bar should move when you clap (Ctrl+C to stop)
+arecord -D plughw:$CARD,0 -f S16_LE -r 16000 -c 2 -V stereo /dev/null
+sudo systemctl start reachy-mini-daemon.service
+```
+
+If the card is listed by `arecord -l` but the microphone bar stays at 00%, the microphone flat cable is the likely cause: check that it is seated the right way up and undamaged (see the "Microphone not working" entry), then replace it if needed ([How to change the FPC cable of the microphone](./troubleshooting/change_mic_fpc_cable.md)).
+
 </details>
 
 <details>
