@@ -94,6 +94,10 @@ The gear icon at the top of a session opens the settings.
   - **Let Reachy see**: Reachy takes a camera snapshot when you ask it to look at something.
   - **Long-term memory**: Reachy remembers a few facts you share, across conversations. **Clear memory** deletes them.
 - **Without the phone**: **Talk when the antennas are touched** wakes Reachy up and starts a conversation when you touch its antennas while it sleeps.
+  - It only works when no app is running on the robot and no app session is connected: end the session first (power icon).
+  - Wait a few seconds after the robot goes to sleep, so its antennas are still.
+  - Push one antenna firmly, about 15° away from where it rests: a light tap is not enough. Touching the head does nothing.
+  - If nothing happens, **Daemon logs** in the [Bluetooth tools](bluetooth_tools.md) show a line with `from antenna touch` when a push is detected.
 
 These settings are locked while you talk: stop the conversation to change them.
 
