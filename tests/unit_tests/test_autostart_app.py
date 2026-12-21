@@ -14,6 +14,7 @@ from reachy_mini.daemon import jsonrpc_relay, startup_app_config
 from reachy_mini.daemon.app.routers import apps as apps_router
 from reachy_mini.daemon.app.startup_app import (
     AntennaTouchDetector,
+    HeadRubDetector,
     _antennas_in_commanded_motion,
     apply_startup_app,
     arm_startup_app_at_boot,
@@ -81,6 +82,10 @@ class StubBackend:
         self.played_sounds: list[str] = []
         self.goto_target_calls = 0
         self.on_wake_up_callback: Callable[[], None] | None = None
+        self.head_joints = [0.0] * 7
+
+    def get_present_head_joint_positions(self) -> list[float]:
+        return self.head_joints
 
     def get_present_antenna_joint_positions(self) -> list[float]:
         return self.present
@@ -342,6 +347,111 @@ async def test_antenna_watcher_ignores_the_drop_when_the_motors_switch_off() -> 
         daemon.backend.present = [0.7, -0.4]
         await asyncio.sleep(0.05)
         assert mgr.started == ["foo"]
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+def _count_rubs(
+    detector: HeadRubDetector,
+    readings: list[tuple[float, float, float | None]],
+    asleep: bool = True,
+) -> int:
+    """Feed (time, head yaw, gyro x) readings; return how many rubs were reported."""
+    return sum(
+        detector.update(
+            t, [yaw] + [0.5] * 6, None if gx is None else [gx, 0.0, 0.0], asleep
+        )
+        for t, yaw, gx in readings
+    )
+
+
+@pytest.mark.parametrize(
+    ("turn_rad", "asleep", "rubs"),
+    [(0.018, True, 1), (0.005, True, 0), (0.018, False, 0)],
+)
+def test_head_rub_detector_counts_a_clear_turn_of_a_sleeping_head(
+    turn_rad: float, asleep: bool, rubs: int
+) -> None:
+    """A firm rub counts once; encoder noise and an awake robot's moves do not."""
+    readings = [(i / 10, 0.0 if i < 60 else turn_rad, None) for i in range(80)]
+    assert _count_rubs(HeadRubDetector(), readings, asleep) == rubs
+
+
+def test_head_rub_detector_ignores_the_head_sinking_as_it_falls_asleep() -> None:
+    sinking = [(i / 10, min(i * 0.01, 0.2), None) for i in range(80)]
+    assert _count_rubs(HeadRubDetector(), sinking) == 0
+
+
+@pytest.mark.parametrize(
+    ("shake_rad_s", "shaking_s", "rubs"),
+    [(0.06, 3.0, 1), (0.3, 0.3, 0), (0.01, 3.0, 0)],
+)
+@pytest.mark.parametrize("rate_hz", [10, 25])
+def test_head_rub_detector_counts_a_gentle_shake_that_keeps_going(
+    shake_rad_s: float, shaking_s: float, rubs: int, rate_hz: int
+) -> None:
+    """A lasting shake counts with no turn; a single knock and IMU noise do not."""
+    readings = []
+    for i in range(10 * rate_hz):
+        t = i / rate_hz
+        shaking = 5.0 <= t < 5.0 + shaking_s
+        readings.append((t, 0.0, shake_rad_s * (-1) ** i if shaking else 0.0))
+    assert _count_rubs(HeadRubDetector(), readings) == rubs
+
+
+@pytest.mark.asyncio
+async def test_watcher_wakes_and_starts_app_on_head_rub() -> None:
+    mgr = StubAppManager(installed=["foo"], catalog=[])
+    daemon = StubDaemon()
+    daemon.backend.motor_control_mode = MotorControlMode.Disabled
+    daemon.backend.at_init_pose = False
+    task = asyncio.create_task(
+        watch_antennas_for_startup_app(
+            mgr,  # type: ignore[arg-type]
+            daemon,  # type: ignore[arg-type]
+            "foo",
+            head_rub=HeadRubDetector(settle_s=0.05),
+            idle_poll_interval_s=0.01,
+            blocked_poll_interval_s=0.01,
+        )
+    )
+
+    try:
+        await asyncio.sleep(0.1)
+        assert mgr.started == []
+        daemon.backend.head_joints = [0.02] + [0.0] * 6
+        await asyncio.sleep(0.05)
+
+        assert daemon.backend.wake_up_calls == 1
+        assert mgr.started == ["foo"]
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+@pytest.mark.asyncio
+async def test_watcher_ignores_head_moves_while_the_motors_are_on() -> None:
+    mgr = StubAppManager(installed=["foo"], catalog=[])
+    daemon = StubDaemon()
+    task = asyncio.create_task(
+        watch_antennas_for_startup_app(
+            mgr,  # type: ignore[arg-type]
+            daemon,  # type: ignore[arg-type]
+            "foo",
+            head_rub=HeadRubDetector(settle_s=0.0),
+            idle_poll_interval_s=0.01,
+            blocked_poll_interval_s=0.01,
+        )
+    )
+
+    try:
+        for yaw in (0.0, 0.05, 0.1, 0.0):
+            daemon.backend.head_joints = [yaw] + [0.0] * 6
+            await asyncio.sleep(0.03)
+        assert mgr.started == []
     finally:
         task.cancel()
         with suppress(asyncio.CancelledError):
