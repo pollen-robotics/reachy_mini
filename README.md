@@ -39,6 +39,9 @@ Reachy Mini comes with an app store powered by Hugging Face Spaces. Use the Appl
 ## 🚀 Getting Started with Reachy Mini SDK
 
 ### User guides
+
+**New to Reachy Mini?** Follow [Your first app, from A to Z](https://huggingface.co/docs/reachy_mini/create-your-first-app): eleven steps, from the robot in its box to your app in the store. It tells you when to use the main guides below.
+
 * **[Installation](https://huggingface.co/docs/reachy_mini/SDK/installation)**: 5 minutes to set up your computer
 * **[Quickstart Guide](https://huggingface.co/docs/reachy_mini/SDK/quickstart)**: Run your first behavior on Reachy Mini
 * **[JavaScript SDK & Web Apps](https://huggingface.co/docs/reachy_mini/SDK/javascript-sdk)**: Build browser apps that drive the robot over WebRTC — **the easiest way to share your apps**.
