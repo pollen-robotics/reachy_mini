@@ -10,7 +10,7 @@ Reachy Mini has an app ecosystem powered by Hugging Face Spaces. You can build P
   allowfullscreen
 />
 
-> For a step-by-step tutorial with screenshots, see the blog post: [Make and Publish Your Reachy Mini Apps](https://huggingface.co/blog/pollen-robotics/make-and-publish-your-reachy-mini-apps).
+> New to apps? Start with [Your first app, from A to Z](../create-your-first-app.md): it walks through the whole journey and links back here at each step.
 
 ---
 
@@ -433,7 +433,7 @@ For details on how audio streams differ between Wireless and Lite, see [Media Ar
 
 ## Further Reading
 
-- **Blog post**: [Make and Publish Your Reachy Mini Apps](https://huggingface.co/blog/pollen-robotics/make-and-publish-your-reachy-mini-apps) — full walkthrough with screenshots
+- **Blog post** (December 2025, before the mobile app and JavaScript apps): [Make and Publish Your Reachy Mini Apps](https://huggingface.co/blog/pollen-robotics/make-and-publish-your-reachy-mini-apps)
 - **API Reference**: [Apps API](../API/apps) — auto-generated reference for `ReachyMiniApp`, `AppManager`, and related classes
 - **REST API**: [REST API Reference](../API/rest-api) — full HTTP endpoint documentation
 - **Example apps**: Browse [community apps on Hugging Face](https://pollen-robotics.com/reachy-mini/apps/) for inspiration
