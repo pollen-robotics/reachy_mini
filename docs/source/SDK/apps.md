@@ -1,6 +1,8 @@
 # Building & Publishing Apps
 
-Reachy Mini has an app ecosystem powered by Hugging Face Spaces. You can build Python apps, publish them, and any Reachy Mini owner can install a community app in one click using Reachy Mini Control.
+Reachy Mini has an app ecosystem powered by Hugging Face Spaces. You can build an app in JavaScript or in Python, and publish it for every Reachy Mini owner to use.
+
+This page covers **Python apps**, which owners install from Reachy Mini Control or, on a Wireless, from the mobile app. For **JavaScript apps**, which run in a web page, follow the [App Creation Guide](https://github.com/pollen-robotics/reachy_mini/blob/main/ts/APP_CREATION_GUIDE.md).
 
 <iframe
   width="560"
