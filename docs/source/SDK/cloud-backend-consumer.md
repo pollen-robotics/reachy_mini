@@ -169,7 +169,7 @@ other end of a WebRTC link. Most useful for cloud backends:
 ```python
 from reachy_mini.io.protocol import GotoTargetCmd, SetFullTargetCmd
 
-# Immediate, no daemon-side interpolation. For ~50-100 Hz streaming control.
+# Immediate, no daemon-side interpolation. For streaming control at 50 Hz.
 consumer.send_command(SetFullTargetCmd(head=[...], antennas=[...], body_yaw=0.1))
 
 # Smooth daemon-side interpolation; the right choice for one-shot
