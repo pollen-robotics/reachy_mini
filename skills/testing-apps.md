@@ -32,6 +32,7 @@ Ask the user how they want to test:
 **Important:**
 - Make sure no other daemon is already running
 - For Wireless, the daemon starts automatically on boot - just power on and wait for WiFi
+- For Wireless, Step 2 runs the app on the computer and controls the robot over WiFi. To test it on the robot itself, as users will run it, follow `docs/source/platforms/reachy_mini/development_workflow.md`
 
 Wait for user to confirm they're ready.
 
