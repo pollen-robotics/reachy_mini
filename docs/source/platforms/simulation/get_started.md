@@ -70,7 +70,9 @@ Start with `--sim`. The other modes are for specific needs:
 | `reachy-mini-daemon --mockup-sim` | No | No | Your computer's webcam | Test with a real image, without MuJoCo |
 | `reachy-mini-daemon --mockup-sim --no-media` | No | No | None, and no sound | Run automated tests |
 
-`--mockup-sim` has no physics: the robot follows each target exactly. On macOS, start the `--sim` modes that open a window with `mjpython`, as shown above.
+`--mockup-sim` doesn't simulate gravity or collisions: the robot goes exactly where your code sends it. The image doesn't change when the head moves, because your webcam stays still. To test an app that turns the head to look at something, use `--sim`.
+
+On macOS, start the `--sim` modes that open a window with `mjpython`, as shown above.
 
 ### What still needs a real robot
 
