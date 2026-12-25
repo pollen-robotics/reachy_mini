@@ -404,7 +404,7 @@ def check(console: Console, app_path: str) -> None:
     console.print(f"[OK] {pkg_path.relative_to(abs_app_path)}/main.py exists.")
 
     # - <app_name>/main.py contains a class named <AppName> that inherits from ReachyMiniApp
-    with open(main_file, "r") as f:
+    with open(main_file, "r", encoding="utf-8") as f:
         main_content = f.read()
     if f"class {class_name}(ReachyMiniApp)" not in str(main_content):
         console.print(
@@ -424,7 +424,7 @@ def check(console: Console, app_path: str) -> None:
 
     def parse_readme(file_path: str) -> Any:
         """Parse the metadata section of the README.md file."""
-        with open(file_path, "r") as f:
+        with open(file_path, "r", encoding="utf-8") as f:
             lines = f.readlines()
 
         in_metadata = False
