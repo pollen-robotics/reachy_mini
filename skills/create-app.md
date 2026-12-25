@@ -73,11 +73,11 @@ my_app/
 ### Step 3: Development Workflow
 
 1. **Create locally** and check that the app starts
-2. **Offer to publish it as a private Space**, to get an online copy and a Git history. The user must be logged in to Hugging Face (`hf auth login`). Don't commit before this first publish: the command makes the first commit, and stops if there is nothing left to commit
+2. **Offer to publish it as a private Space**, to get an online copy and a Git history. The user must be logged in to Hugging Face (`hf auth login`)
    ```bash
    reachy-mini-app-assistant publish /path/to/app --private
    ```
-3. **Develop iteratively**: `git add`, `git commit`, then `git push space HEAD:main`
+3. **Develop iteratively**: `git add`, `git commit`, `git push`
 4. **Validate** with `reachy-mini-app-assistant check /path/to/app`
 5. **Make the Space public** only when the user asks. From then on, push only versions that work: users install the latest version pushed
 

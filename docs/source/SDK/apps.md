@@ -261,7 +261,7 @@ Start with a private Space, which only you can see:
 reachy-mini-app-assistant publish /path/to/my_app --private
 ```
 
-This creates a Space named after your app's folder, sets up Git in that folder if needed, makes the first commit and pushes it. Don't commit the app yourself before this first publish: the command stops if there is nothing left to commit.
+This creates a Space named after your app's folder, sets up Git in that folder if needed, commits your files and pushes them.
 
 If you used `--publish` when creating the app, this is already done.
 
@@ -270,10 +270,10 @@ If you used `--publish` when creating the app, this is already done.
 Run this in your app's folder each time you reach a version you want to keep:
 
 ```bash
-git add . && git commit -m "my changes" && git push space HEAD:main
+git add . && git commit -m "my changes" && git push
 ```
 
-`space` is the name the assistant gives to your Hugging Face Space in Git.
+If you ran `git init` yourself, your branch may be called `master`, and `git push` then refuses to push. Rename it once with `git branch -m main`.
 
 ### 4. Make it public
 

@@ -464,7 +464,7 @@ def _cleanup(app_path: Path, profile_name: str) -> None:
 def _init_git(app_path: Path) -> None:
     """Initialize a fresh git repository."""
     subprocess.run(
-        ["git", "init"],
+        ["git", "init", "-b", "main"],
         cwd=app_path,
         capture_output=True,
         check=True,
