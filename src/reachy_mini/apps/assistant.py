@@ -667,6 +667,8 @@ def _git_env() -> dict[str, str]:
     """Return env vars that prevent git from prompting for credentials."""
     env = os.environ.copy()
     env["GIT_TERMINAL_PROMPT"] = "0"
+    # Empty turns off graphical prompts too, such as the one from VS Code's terminal.
+    env["GIT_ASKPASS"] = ""
     return env
 
 

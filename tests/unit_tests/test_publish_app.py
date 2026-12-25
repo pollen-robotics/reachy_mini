@@ -2,6 +2,7 @@
 
 import io
 import subprocess
+import sys
 from pathlib import Path
 
 import huggingface_hub
@@ -101,3 +102,26 @@ def test_conversation_app_repository_uses_main(tmp_path: Path, space: Path) -> N
     fork_conversation._init_git(tmp_path)
 
     assert _git(tmp_path, "symbolic-ref", "--short", "HEAD") == "main"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The fake prompt is a shell script")
+def test_git_never_opens_a_login_prompt(
+    tmp_path: Path, space: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a saved login, Git fails right away instead of waiting for an answer."""
+    prompt_opened = tmp_path / "prompt_opened"
+    askpass = tmp_path / "askpass.sh"
+    askpass.write_text(f"#!/bin/sh\ntouch '{prompt_opened}'\necho answer\n")
+    askpass.chmod(0o755)
+    monkeypatch.setenv("GIT_ASKPASS", str(askpass))
+
+    result = subprocess.run(
+        ["git", "credential", "fill"],
+        input="protocol=https\nhost=huggingface.co\n\n",
+        capture_output=True,
+        text=True,
+        env=assistant._git_env(),
+    )
+
+    assert result.returncode != 0
+    assert not prompt_opened.exists()

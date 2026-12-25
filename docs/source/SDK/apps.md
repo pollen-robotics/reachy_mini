@@ -246,12 +246,19 @@ not replace a running local app or an active remote session.
 
 ### 1. Log in to Hugging Face
 
+Create a token with **Write** permissions in your [Hugging Face settings](https://huggingface.co/settings/tokens), then run this once on your computer:
+
 ```bash
 uv pip install --upgrade huggingface_hub
-hf auth login
+
+# Linux only: let Git remember your login (macOS and Windows usually do already)
+git config --global credential.helper store
+
+# Log in, for the Hugging Face tools and for Git
+hf auth login --token <your_token> --add-to-git-credential
 ```
 
-Use a token with **Write** permissions.
+If you log in from the browser instead, Git isn't connected: `git push` won't work, but you can run `publish` again to send your changes. On Linux, `store` keeps the token unencrypted in a file that only your user can read.
 
 ### 2. Publish
 
@@ -279,11 +286,15 @@ If you ran `git init` yourself, your branch may be called `master`, and `git pus
 
 When your app is ready to share, change its visibility to public in the **Settings** of its Space on Hugging Face.
 
-From then on, **push only versions that work**: people who install or update your app get the latest version you pushed to the Space, even if it is unfinished. Commit work in progress without pushing it.
+From then on, **push only versions that work**: people who install or update your app get the latest version you pushed to the Space, even if it is unfinished. Commit work in progress without pushing it, or use GitHub as described below.
 
-> **Going further:** to keep stable and unfinished versions apart, put your code on GitHub, work in a separate branch, and keep `main` for versions that work. A GitHub Action can then copy `main` to your Space each time it changes: see [Managing Spaces with GitHub Actions](https://huggingface.co/docs/hub/spaces-github-actions). For a Reachy Mini app, set `space_sdk: static`. Once this is set up, stop pushing to the Space yourself.
+### 5. Optional: develop on GitHub
 
-### 5. Discoverability
+Once people use your app, you can keep unfinished work apart from the version they install. Put your code on GitHub, work in another branch, and merge it into `main` when it works. A GitHub Action then copies `main` to your Space: follow [Managing Spaces with GitHub Actions](https://huggingface.co/docs/hub/spaces-github-actions), and set `space_sdk: static`.
+
+From then on, push to GitHub only: the action replaces the content of your Space.
+
+### 6. Discoverability
 
 For your app to appear in the Reachy Mini app store, its `README.md` must contain the `reachy_mini_python_app` tag in the YAML frontmatter:
 
