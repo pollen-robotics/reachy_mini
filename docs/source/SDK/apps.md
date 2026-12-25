@@ -58,12 +58,11 @@ Always use the CLI tool to create apps — it generates the correct structure, m
 # Install reachy-mini if not already done
 uv pip install reachy-mini
 
-# Create and publish in one step (recommended)
-reachy-mini-app-assistant create my_app_name /path/to/destination --publish
-
-# Or create locally first
+# Create the app on your computer: nothing goes online
 reachy-mini-app-assistant create my_app_name /path/to/destination
 ```
+
+Once it starts, [publish it as a private Space](#publishing-to-hugging-face): you get an online copy and a Git history, and only you can see it. To do both in one step, add `--publish --private` to the command above. With `--publish` alone, the Space is **public** right away.
 
 > **Never create app folders manually.** The assistant handles boilerplate, Hugging Face tags, entry points, and the correct package structure. Manual creation leads to subtle issues that are hard to debug.
 
@@ -256,19 +255,35 @@ Use a token with **Write** permissions.
 
 ### 2. Publish
 
-If you used `--publish` when creating the app, it's already a Hugging Face Space with a Git remote. Just push:
+Start with a private Space, which only you can see:
 
 ```bash
-git add . && git commit -m "my changes" && git push
+reachy-mini-app-assistant publish /path/to/my_app --private
 ```
 
-If you created without `--publish`, you can publish later:
+This creates a Space named after your app's folder, sets up Git in that folder if needed, makes the first commit and pushes it. Don't commit the app yourself before this first publish: the command stops if there is nothing left to commit.
+
+If you used `--publish` when creating the app, this is already done.
+
+### 3. Save your changes
+
+Run this in your app's folder each time you reach a version you want to keep:
 
 ```bash
-reachy-mini-app-assistant publish /path/to/my_app
+git add . && git commit -m "my changes" && git push space HEAD:main
 ```
 
-### 3. Discoverability
+`space` is the name the assistant gives to your Hugging Face Space in Git.
+
+### 4. Make it public
+
+When your app is ready to share, change its visibility to public in the **Settings** of its Space on Hugging Face.
+
+From then on, **push only versions that work**: people who install or update your app get the latest version you pushed to the Space, even if it is unfinished. Commit work in progress without pushing it.
+
+> **Going further:** to keep stable and unfinished versions apart, put your code on GitHub, work in a separate branch, and keep `main` for versions that work. A GitHub Action can then copy `main` to your Space each time it changes: see [Managing Spaces with GitHub Actions](https://huggingface.co/docs/hub/spaces-github-actions). For a Reachy Mini app, set `space_sdk: static`. Once this is set up, stop pushing to the Space yourself.
+
+### 5. Discoverability
 
 For your app to appear in the Reachy Mini app store, its `README.md` must contain the `reachy_mini_python_app` tag in the YAML frontmatter:
 
