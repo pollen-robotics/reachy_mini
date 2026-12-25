@@ -40,7 +40,14 @@ def test_conversation_template_uses_current_profile_layout(
     """The generated app should use one root profile document and shared tools."""
     checkout_path = tmp_path / "conversation_app"
     package_path = checkout_path / "src" / "reachy_mini_conversation_app"
-    (package_path / "static").mkdir(parents=True)
+    (package_path / "static" / "js").mkdir(parents=True)
+    static_files = {
+        "index.html": '<script src="/static/js/main.js"></script>\n',
+        "style.css": "body {}\n",
+        "js/main.js": "connect('/rpc');\n",
+    }
+    for name, content in static_files.items():
+        (package_path / "static" / name).write_text(content)
     (package_path / "tools").mkdir()
     (package_path / "config.py").write_text("LOCKED_PROFILE: str | None = None\n")
     (package_path / "tools" / "sweep_look.py").write_text(
@@ -90,6 +97,14 @@ def test_conversation_template_uses_current_profile_layout(
         f"profiles/{profile_name}/profile.md"
         in (generated_path / "README.md").read_text()
     )
+    # The app keeps the conversation app's own web interface.
+    static_path = generated_path / "src" / "my_conversation" / "static"
+    assert {
+        path.relative_to(static_path).as_posix(): path.read_text()
+        for path in static_path.rglob("*")
+        if path.is_file()
+    } == static_files
+    assert "OpenAI" not in (generated_path / "index.html").read_text()
     assert f"profiles/{profile_name}/profile.md" in output.getvalue()
     assert "python src/my_conversation/main.py --ui" in output.getvalue()
 
