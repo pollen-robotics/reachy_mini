@@ -386,6 +386,7 @@ sudo journalctl -u reachy-mini-daemon --since '5 min ago' | grep -v "uvicorn\|GE
 | Problem | Solution |
 |---------|----------|
 | "An app is already running" | Stop the current app first: `curl -X POST http://<HOST>/api/apps/stop-current-app` (`<HOST>` is `localhost:8000` on Lite, `reachy-mini.local:8000` on Wireless) |
+| The app runs but the robot doesn't move | The robot may be asleep with its motors off, for example after an app ended by itself. Wake it up: `curl -X POST http://<HOST>/api/motors/set_mode/enabled`, then `curl -X POST http://<HOST>/api/move/play/wake_up` |
 | Daemon in a bad state | Restart it: `sudo systemctl restart reachy-mini-daemon` (wait ~30s before starting an app) |
 | App not picking up code changes | Restart the app. If you deployed manually, also clear bytecode: `rm -rf __pycache__` |
 
