@@ -203,12 +203,17 @@ You can run your app's `main.py` directly for quick iteration (make sure the dae
 python -m my_app.main
 ```
 
+The app runs on your computer. With a Wireless on the same network, it controls the robot over Wi-Fi.
+
 ### 3. Run it through the daemon
 
-Install your app locally and start it the way the daemon does for users (as a subprocess, stopped with `SIGINT`):
+Install your app where the daemon runs, and start it the way the daemon does for users (as a subprocess, stopped with `SIGINT`):
+
+- **Lite:** the daemon runs on your computer. Use the commands below, in the environment where you run `reachy-mini-daemon`.
+- **Wireless:** the daemon runs inside the robot. Follow the [Development Workflow](../platforms/reachy_mini/development_workflow.md) to put your app on the robot and install it there, then use the two `curl` commands below.
 
 ```bash
-# Install in development mode
+# Install in development mode (Lite)
 uv pip install -e /path/to/my_app
 
 # Start, then stop it (<HOST> as in "Via the REST API" below)
