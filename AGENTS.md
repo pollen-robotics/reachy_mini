@@ -217,7 +217,7 @@ See `skills/rest-api.md` for details.
 | **Lite** | Full (laptop) | Direct USB | Most flexible, best for dev |
 | **Wireless (local)** | Limited (CM4) | Direct | Memory/CPU constrained |
 | **Wireless (streamed)** | Full (laptop) | Via network | Some tracking quality loss |
-| **Simulation** | Full | N/A | Can't test camera features |
+| **Simulation** | Full | 3D scene (`--sim`) or webcam (`--mockup-sim`) | No built-in face tracking, robot microphones or antenna presses |
 
 ---
 
