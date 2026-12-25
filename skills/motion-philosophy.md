@@ -53,7 +53,7 @@ During `goto_target()` interpolation, **you cannot react to external stimuli**. 
 Use this when you need to react every frame (face tracking, games, joystick).
 
 **Requirements:**
-- Must run in a control loop at 50-100 Hz
+- Must run in a control loop at 50 Hz, the rate of the robot's own loop
 - Single place in code calling `set_target()`
 - Keep sending targets even when "idle"
 
