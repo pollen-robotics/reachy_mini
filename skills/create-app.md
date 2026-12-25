@@ -20,19 +20,16 @@ If an app folder already exists with `README.md` containing `reachy_mini_python_
 
 **CRITICAL: Never create app folders manually.** Always use the assistant - it handles boilerplate, metadata tags, entry points, and proper structure. Manual creation leads to subtle issues that are hard to debug.
 
-**IMPORTANT: Always use `--publish` unless the user explicitly requests a local-only app.** Publishing immediately creates a Git repo on Hugging Face, enabling proper version control and sharing from the start.
+**IMPORTANT: Create the app locally, and ask the user before publishing it.** `--publish` creates a Space under their name, **public** unless you add `--private`. Step 3 says when to publish.
 
 **If the command fails for any reason:** Ask the user to run it manually in their terminal rather than attempting complex workarounds.
 
 ```bash
 # Default template - minimal blank app (recommended for most cases):
-reachy-mini-app-assistant create <app_name> <path> --publish
+reachy-mini-app-assistant create <app_name> <path>
 
 # Conversation template - fork of the conversation app:
-reachy-mini-app-assistant create --template conversation <app_name> <path> --publish
-
-# Only if user explicitly wants local-only (no HF repo):
-reachy-mini-app-assistant create <app_name> <path>
+reachy-mini-app-assistant create --template conversation <app_name> <path>
 ```
 
 #### Which template to choose?
@@ -46,18 +43,13 @@ reachy-mini-app-assistant create <app_name> <path>
 
 Options:
 - `--template conversation` - Fork the conversation app (for LLM/speech apps)
-- `--publish` - Create a Git repo on Hugging Face immediately **(always use this)**
+- `--publish` - Also publish the app as a Hugging Face Space right away (ask the user first)
 - `--private` - Make the HF Space private (default is public)
-
-**Prerequisite for `--publish`:** Must be logged in to Hugging Face first:
-```bash
-hf auth login
-```
 
 Example:
 ```bash
-reachy-mini-app-assistant create my_app_name . --publish
-reachy-mini-app-assistant create --template conversation my_assistant . --publish
+reachy-mini-app-assistant create my_app_name .
+reachy-mini-app-assistant create --template conversation my_assistant .
 ```
 
 ### Step 2: Understand the Generated Structure
@@ -80,9 +72,14 @@ my_app/
 
 ### Step 3: Development Workflow
 
-1. **Create and publish immediately** with `--publish` to get a Git repo
-2. **Develop iteratively** using standard git: `git add`, `git commit`, `git push`
-3. **Validate** with `reachy-mini-app-assistant check /path/to/app`
+1. **Create locally** and check that the app starts
+2. **Offer to publish it as a private Space**, to get an online copy and a Git history. The user must first log in to Hugging Face, for its tools and for Git: see "Publishing to Hugging Face" in `docs/source/SDK/apps.md`. Let them type the token themselves
+   ```bash
+   reachy-mini-app-assistant publish /path/to/app --private
+   ```
+3. **Develop iteratively**: `git add`, `git commit`, `git push`
+4. **Validate** with `reachy-mini-app-assistant check /path/to/app`
+5. **Make the Space public** only when the user asks. From then on, push only versions that work: users install the latest version pushed. To keep unfinished work apart, the same page explains how to develop on GitHub
 
 ### Step 4: Before Writing Code
 

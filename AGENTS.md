@@ -55,11 +55,13 @@ Confirm the choice with the user up front, then jump to the corresponding sectio
 
 ```bash
 # Default template (minimal app - good for most cases):
-reachy-mini-app-assistant create <app_name> <path> --publish
+reachy-mini-app-assistant create <app_name> <path>
 
 # Conversation template (for LLM integration, speech, making robot talk):
-reachy-mini-app-assistant create --template conversation <app_name> <path> --publish
+reachy-mini-app-assistant create --template conversation <app_name> <path>
 ```
+
+- **Ask the user before putting anything online.** Once the app starts, offer to publish it as a private Hugging Face Space, to get an online copy and a Git history. Make it public only when they ask. See `skills/create-app.md`.
 
 Python apps put web UIs in `static/`. See `skills/create-app.md` for details.
 

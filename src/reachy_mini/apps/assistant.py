@@ -667,6 +667,8 @@ def _git_env() -> dict[str, str]:
     """Return env vars that prevent git from prompting for credentials."""
     env = os.environ.copy()
     env["GIT_TERMINAL_PROMPT"] = "0"
+    # Empty turns off graphical prompts too, such as the one from VS Code's terminal.
+    env["GIT_ASKPASS"] = ""
     return env
 
 
@@ -927,8 +929,12 @@ def publish(
             space_sdk="static",
         )
         if not (Path(app_path) / ".git").exists():
+            # Same branch name as the Space, so that a plain `git push` works.
             init_result = subprocess.run(
-                ["git", "init"], cwd=app_path, capture_output=True, text=True
+                ["git", "init", "-b", "main"],
+                cwd=app_path,
+                capture_output=True,
+                text=True,
             )
             if init_result.returncode != 0:
                 console.print(f"[red]git init failed: {init_result.stderr}[/red]")
@@ -971,15 +977,23 @@ def publish(
             console.print(f"[red]git add failed: {add_result.stderr}[/red]")
             sys.exit(1)
 
-        commit_result = subprocess.run(
-            ["git", "commit", "-m", "Initial commit"],
-            cwd=app_path,
-            capture_output=True,
-            text=True,
+        # Nothing is staged when the user already committed the app: just push it.
+        has_staged_changes = (
+            subprocess.run(
+                ["git", "diff", "--cached", "--quiet"], cwd=app_path
+            ).returncode
+            != 0
         )
-        if commit_result.returncode != 0:
-            console.print(f"[red]git commit failed: {commit_result.stderr}[/red]")
-            sys.exit(1)
+        if has_staged_changes:
+            commit_result = subprocess.run(
+                ["git", "commit", "-m", "Initial commit"],
+                cwd=app_path,
+                capture_output=True,
+                text=True,
+            )
+            if commit_result.returncode != 0:
+                console.print(f"[red]git commit failed: {commit_result.stderr}[/red]")
+                sys.exit(1)
 
         push_result = subprocess.run(
             ["git", "push", "--set-upstream", "-f", "space", "HEAD:main"],
