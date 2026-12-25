@@ -106,6 +106,9 @@ MIC_REOPEN_DELAY_S = 1.0
 MIC_REOPEN_MAX_DELAY_S = 30.0
 MIC_REOPEN_RESET_S = 60.0
 
+# Webcam of the mockup simulation on Linux (v4l2src opens /dev/video0 by default).
+LINUX_WEBCAM_SOURCE = "v4l2src"
+
 # Restarting the WebRTC pipeline after an error (see
 # `_schedule_pipeline_restart`): at most PIPELINE_RESTART_LIMIT restarts in
 # any PIPELINE_RESTART_WINDOW_S, so a permanently broken device can't loop.
@@ -1113,24 +1116,46 @@ class GstMediaServer:
         return elements
 
     def _build_autovideo_source(self) -> list[Gst.Element]:
-        """Build source chain using autovideosrc (auto-detect system camera).
+        """Build source chain for the computer's own webcam.
 
-        Used by mockup simulation to grab video from whatever camera is
-        available on the host system.
+        Used by mockup simulation. macOS and Windows use autovideosrc. Linux
+        reads the first V4L2 camera directly: autovideosrc picks pipewiresrc
+        there, and with it running the second Gst.DeviceMonitor (opened to
+        play a sound) can block forever. MJPEG at the requested size comes
+        first, because raw video is often limited to small sizes.
+
+        Other sizes are resized; square pixels make videoscale add borders
+        instead of stretching a 4:3 image.
         """
-        camsrc = Gst.ElementFactory.make("autovideosrc")
+        if platform.system() == "Linux":
+            camsrc = Gst.parse_bin_from_description(
+                f"{LINUX_WEBCAM_SOURCE} ! capsfilter caps="
+                f'"image/jpeg,width={self.resolution[0]},'
+                f"height={self.resolution[1]},"
+                f'framerate={self.framerate}/1;video/x-raw" '
+                "! decodebin ! queue name=webcam_out",
+                False,
+            )
+            # Expose the output by hand: automatic ghost pads would also take
+            # the queue's input, which decodebin only links once it is running.
+            queue = camsrc.get_by_name("webcam_out")
+            camsrc.add_pad(Gst.GhostPad.new("src", queue.get_static_pad("src")))
+        else:
+            camsrc = Gst.ElementFactory.make("autovideosrc")
         videoconvert = Gst.ElementFactory.make("videoconvert")
+        videoscale = Gst.ElementFactory.make("videoscale")
         videorate = Gst.ElementFactory.make("videorate")
 
         caps_raw = Gst.Caps.from_string(
             f"video/x-raw,width={self.resolution[0]},"
             f"height={self.resolution[1]},"
-            f"framerate={self.framerate}/1"
+            f"framerate={self.framerate}/1,"
+            "pixel-aspect-ratio=1/1"
         )
         capsfilter = Gst.ElementFactory.make("capsfilter")
         capsfilter.set_property("caps", caps_raw)
 
-        elements = [camsrc, videoconvert, videorate, capsfilter]
+        elements = [camsrc, videoconvert, videoscale, videorate, capsfilter]
         if not all(elements):
             raise RuntimeError("Failed to create autovideo source elements")
         return elements
