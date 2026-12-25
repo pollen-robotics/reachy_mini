@@ -307,6 +307,10 @@ tags:
 
 The assistant adds this automatically. If you create the README manually, don't forget it.
 
+Your Space must also be public. Owners then find your app in the mobile app's store, under **On Reachy**, and in **Discover Apps** in Reachy Mini Control.
+
+You don't need `publish --official` for this. That option asks Pollen to add your app to its short list of official apps.
+
 ---
 
 ## Installing Apps
