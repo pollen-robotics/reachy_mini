@@ -86,13 +86,41 @@ Or if the app has a different entry point, use that.
 
 ## Simulation Limitations
 
-Simulation can't test:
-- Camera-based tracking
-- Audio input/output
+The simulation tests the app, not the robot's hardware. It replaces the camera with an image of the 3D scene (`--sim`) or the computer's webcam (`--mockup-sim`), and the sound with the computer's microphone and speakers.
+
+These still need a real robot:
+- Built-in face tracking, and the robot's own camera
+- The robot's microphones and speaker, and the direction of a voice
 - Physical antenna button presses
 - Real motor behavior
 
-For these features, tell the user they'll need to test on physical hardware.
+For these features, tell the user they'll need to test on physical hardware. All modes are compared in `docs/source/platforms/simulation/get_started.md`.
+
+---
+
+## Automated Tests
+
+Keep the app's logic in plain functions and test them with `pytest`: no daemon needed.
+
+When a test needs a robot, start a daemon without window, MuJoCo, camera or sound:
+
+```bash
+reachy-mini-daemon --mockup-sim --no-media
+```
+
+Then connect without media:
+
+```python
+from reachy_mini import ReachyMini
+from reachy_mini.utils import create_head_pose
+
+
+def test_head_turns() -> None:
+    target = create_head_pose(yaw=20, degrees=True)
+    with ReachyMini(media_backend="no_media") as mini:
+        mini.goto_target(head=target, duration=0.5)
+        assert abs(mini.get_current_head_pose() - target).max() < 0.01
+```
 
 ---
 

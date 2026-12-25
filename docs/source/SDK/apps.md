@@ -187,6 +187,8 @@ Set `custom_app_url = None` if your app doesn't need a web UI.
 
 ## Testing Your App
 
+No robot at hand? Start the daemon with `reachy-mini-daemon --sim` and follow the same steps. The [simulation guide](../platforms/simulation/get_started.md#which-mode-to-use) compares the simulation modes and lists what still needs a real robot.
+
 ### 1. Validate structure
 
 ```bash

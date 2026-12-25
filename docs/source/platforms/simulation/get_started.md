@@ -58,6 +58,33 @@ You can customize the simulation environment using the `--scene` argument.
 reachy-mini-daemon --sim --scene minimal
 ```
 
+### Which mode to use?
+
+Start with `--sim`. The other modes are for specific needs:
+
+| Command | 3D window | Needs MuJoCo | Camera image | Use it to |
+|---|---|---|---|---|
+| `reachy-mini-daemon --sim` | Yes | Yes | The 3D scene | See the robot move (recommended) |
+| `reachy-mini-daemon --sim --scene minimal` | Yes | Yes | The 3D scene, with a table and objects | Test an app that looks at objects |
+| `reachy-mini-daemon --sim --headless` | No | Yes | None | Run the physics without a screen |
+| `reachy-mini-daemon --mockup-sim` | No | No | Your computer's webcam | Test with a real image, without MuJoCo |
+| `reachy-mini-daemon --mockup-sim --no-media` | No | No | None, and no sound | Run automated tests |
+
+`--mockup-sim` doesn't simulate gravity or collisions: the robot goes exactly where your code sends it. The image doesn't change when the head moves, because your webcam stays still. To test an app that turns the head to look at something, use `--sim`.
+
+On macOS, start the `--sim` modes that open a window with `mjpython`, as shown above.
+
+### What still needs a real robot
+
+The simulation tests your app, not the robot's hardware:
+
+| Feature | In simulation | Test on the robot |
+|---|---|---|
+| Motion | Your moves run, and you see them with `--sim` | How the real motors behave |
+| Camera | An image of the 3D scene, or your webcam | The robot's own camera, and built-in face tracking, which doesn't run in simulation |
+| Sound | Your computer's microphone and speakers | The robot's microphones and speaker, and the direction of a voice |
+| Antennas | They move | Pressing them as buttons |
+
 ## 5. Connecting your Code
 
 Once the simulation is running, it behaves exactly like a real **Reachy Mini Lite** connected via USB. The daemon listens on `localhost`, and you can run any Python SDK script without modification:
