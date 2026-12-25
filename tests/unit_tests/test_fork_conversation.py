@@ -51,6 +51,9 @@ def test_conversation_template_uses_current_profile_layout(
     (default_profile_path / "profile.md").write_text(
         "+++\nschema_version = 1\ndefault_tools = []\n+++\n\nDefault profile.\n"
     )
+    (checkout_path / "tests").mkdir()
+    (checkout_path / "tests" / "test_config.py").write_text("")
+    (checkout_path / "allurerc.mjs").write_text("")
     (checkout_path / "README.md").write_text("Original README\n")
     (checkout_path / "pyproject.toml").write_text(_CONVERSATION_PYPROJECT)
 
@@ -81,6 +84,8 @@ def test_conversation_template_uses_current_profile_layout(
         "sweep_look",
     ]
     assert not (generated_path / "profiles" / "default").exists()
+    assert not (generated_path / "tests").exists()
+    assert not (generated_path / "allurerc.mjs").exists()
     assert not list(generated_path.rglob("instructions.txt"))
     assert not list(generated_path.rglob("tools.txt"))
     assert (
