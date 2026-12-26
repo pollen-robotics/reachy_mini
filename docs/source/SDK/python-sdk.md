@@ -87,45 +87,51 @@ imu_data = requests.get("http://localhost:8000/api/state/imu").json()  # None on
 
 ### Audio 🎙️ 🔊
 
-Audio inputs (microphones) and outputs (speaker) is handled as follows:
+Record for two seconds and play back the audio. `get_audio_sample()` returns one chunk at a time and can return `None` while the microphone starts up or between chunks.
 
 ```python
-from reachy_mini import ReachyMini
-from scipy.signal import resample
 import time
 
-with ReachyMini(media_backend="default") as mini:
-    # Initialization - After this point, both audio devices (input/output) will be seen as busy by other applications!
+import numpy as np
+
+from reachy_mini import ReachyMini
+
+with ReachyMini() as mini:
+    chunks = []
     mini.media.start_recording()
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        chunk = mini.media.get_audio_sample()
+        if chunk is None:
+            time.sleep(0.005)
+            continue
+        chunks.append(chunk)
+    mini.media.stop_recording()
+
+    if not chunks:
+        raise TimeoutError("No microphone audio received in two seconds")
+
+    doa = mini.media.get_DoA()
+    if doa is not None:
+        angle, speech_detected = doa
+        print(f"Direction {angle:.2f} rad, speech detected={speech_detected}")
+
+    samples = np.concatenate(chunks, axis=0)
     mini.media.start_playing()
-
-    # Record
-    samples = mini.media.get_audio_sample()
-
-    # Resample (if needed)
-    samples = resample(samples, mini.media.get_output_audio_samplerate()*len(samples)/mini.media.get_input_audio_samplerate())
-
-    # Play
     mini.media.push_audio_sample(samples)
     time.sleep(len(samples) / mini.media.get_output_audio_samplerate())
-
-    # Get Direction of Arrival
-    # 0 radians is left, π/2 radians is front/back, π radians is right.
-    doa, is_speech_detected = mini.media.get_DoA()
-    print(doa, is_speech_detected)
-
-    # Release audio devices (input/output)
-    mini.media.stop_recording()
     mini.media.stop_playing()
 ```
 
-**Audio data format:**
-- `get_audio_sample()` returns a numpy array with shape `(samples, 2)` and data type `float32`, sampled at 16kHz.
-- `push_audio_sample()` expects a numpy array with shape `(samples, 1 or 2)` and data type `float32`, sampled at 16kHz.
+**Audio data format**
+- `get_audio_sample()` returns a `float32` NumPy array of shape `(frames, 2)` when audio is available. Concatenating along axis 0 keeps the channels separate.
+- `push_audio_sample()` accepts `float32` arrays of shape `(frames,)`, `(frames, 1)` or `(frames, 2)`.
 
-In both cases, the channels and samplerate information can be reliably retrieved with `get_input/output_audio_samplerate()` and `get_input/output_channels()`.
+The local and WebRTC backends both capture and play audio at 16 kHz, so this example needs no resampling. Use `get_input_audio_samplerate()` and `get_output_audio_samplerate()` to check the rates, and `get_input_channels()` and `get_output_channels()` to check the channel counts.
 
-> **⚠️ Note:** `push_audio_sample()` is non-blocking, meaning it returns immediately while audio plays in the background. If you need to wait for playback completion, calculate the duration based on sample length and sample rate.
+> **⚠️ Note:** `push_audio_sample()` returns immediately. The example waits for the duration of the recorded frames before stopping playback.
+
+`get_DoA()` reads the direction of arrival from a local USB microphone array and can return `None`. The angle is 0 on the left, π/2 in front or behind, and π on the right. For a remote robot, query the daemon's `/api/state/doa` endpoint as in [Sound Direction of Arrival](../examples/sound_doa.md).
 
 ## Media Backend Options
 
