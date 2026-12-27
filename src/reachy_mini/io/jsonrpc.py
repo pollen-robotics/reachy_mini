@@ -181,12 +181,23 @@ def _error_from_validation(exc: ValidationError, what: str) -> JsonRpcError:
     well-formed-but-wrong-shape frame (``invalid_request`` / -32600), without a
     separate ``json.loads`` pass — validation and decoding are one Rust step.
     """
-    if any(err.get("type") == "json_invalid" for err in exc.errors()):
+    errors = exc.errors(include_input=False, include_context=False, include_url=False)
+    if any(err["type"] == "json_invalid" for err in errors):
         return JsonRpcError(
-            f"parse error: {exc}", reason="parse_error", code=PARSE_ERROR
+            "parse error: invalid JSON", reason="parse_error", code=PARSE_ERROR
         )
+
+    # Keep only the top-level schema field, preceded by the model name for
+    # the inbound union. Deeper locations can contain caller-supplied keys.
+    location_depth = 1 if what == "request" else 2
+    hints = []
+    for error in errors:
+        location = ".".join(str(part) for part in error["loc"][:location_depth])
+        hints.append(f"{location or what} ({error['type']})")
     return JsonRpcError(
-        f"invalid {what}: {exc}", reason="invalid_request", code=INVALID_REQUEST
+        f"invalid {what}: {', '.join(hints)}",
+        reason="invalid_request",
+        code=INVALID_REQUEST,
     )
 
 
@@ -201,7 +212,7 @@ def parse_request(raw: Union[str, bytes, dict[str, Any]]) -> RpcRequest:
             return RpcRequest.model_validate(raw)
         return RpcRequest.model_validate_json(raw)
     except ValidationError as e:
-        raise _error_from_validation(e, "request") from e
+        raise _error_from_validation(e, "request") from None
 
 
 def parse_inbound(raw: Union[str, bytes, dict[str, Any]]) -> AnyRpcInbound:
@@ -216,7 +227,7 @@ def parse_inbound(raw: Union[str, bytes, dict[str, Any]]) -> AnyRpcInbound:
             return rpc_adapter.validate_python(raw)
         return rpc_adapter.validate_json(raw)
     except ValidationError as e:
-        raise _error_from_validation(e, "frame") from e
+        raise _error_from_validation(e, "frame") from None
 
 
 def make_result(id: Optional[RpcId], result: Any) -> dict[str, Any]:

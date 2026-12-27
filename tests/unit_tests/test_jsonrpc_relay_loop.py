@@ -8,9 +8,11 @@ job finishes. A relay scheduled onto that loop stops answering, so every
 
 import asyncio
 import json
+import logging
 import threading
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -77,17 +79,31 @@ async def _wire(daemon: Daemon, backend: Any) -> None:
     daemon._setup_jsonrpc_relay(backend, _app_manager())
 
 
-@pytest.mark.asyncio
-async def test_a_closed_loop_is_refused_instead_of_dropped() -> None:
+def test_a_closed_loop_is_refused_instead_of_dropped(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """On shutdown the caller gets an error, not its full timeout of silence."""
-    daemon = Daemon(no_media=True)
-    doomed = asyncio.new_event_loop()
-    doomed.close()
-    daemon.set_rpc_loop(doomed)
+    doomed = Mock(spec=asyncio.AbstractEventLoop)
+    doomed.call_soon_threadsafe.side_effect = RuntimeError("Event loop is closed")
+    daemon = SimpleNamespace(
+        _jsonrpc_loop=doomed, nfc_reader=None, logger=logging.getLogger(__name__)
+    )
     backend = _Backend()
-    daemon._setup_jsonrpc_relay(backend, _app_manager())
+    Daemon._setup_jsonrpc_relay(daemon, backend, _app_manager())
 
-    response = await asyncio.to_thread(_call, backend, "apps.status")
+    frame = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": "1",
+            "method": "apps.status",
+            "params": {"x": "sample-value"},
+        }
+    )
+    replies: list[dict[str, Any]] = []
+    backend.handler(frame, replies.append)
+    (response,) = replies
 
     assert response["error"]["data"]["reason"] == "relay_unavailable"
     assert response["id"] == "1"
+    assert "sample-value" not in caplog.text
+    assert f"{len(frame)} characters" in caplog.text

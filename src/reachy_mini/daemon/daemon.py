@@ -273,7 +273,10 @@ class Daemon:
                 coro.close()
             # Answer rather than drop the frame: a silent drop costs the
             # caller its whole timeout and reads as an unreachable robot.
-            self.logger.error("JSON-RPC relay loop is closed, refusing %s", raw[:120])
+            self.logger.error(
+                "JSON-RPC relay loop is closed, refusing frame of %d characters",
+                len(raw),
+            )
             try:
                 req = parse_request(raw)
             except JsonRpcError:

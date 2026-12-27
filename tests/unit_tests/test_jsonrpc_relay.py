@@ -9,6 +9,8 @@ Covers the three things the relay must get right:
 import asyncio
 import json
 import threading
+import traceback
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -18,10 +20,14 @@ import pytest
 from reachy_mini.daemon import jsonrpc_relay
 from reachy_mini.daemon.jsonrpc_relay import JsonRpcRelay
 from reachy_mini.io.jsonrpc import (
+    INVALID_REQUEST,
+    PARSE_ERROR,
+    AnyRpcInbound,
     JsonRpcError,
     RpcErrorResponse,
     RpcRequest,
     RpcSuccess,
+    error_from_exc,
     looks_like_jsonrpc,
     make_error,
     make_notification,
@@ -95,6 +101,44 @@ def test_parse_inbound_rejects_malformed() -> None:
         parse_inbound("not json at all")
     with pytest.raises(JsonRpcError):
         parse_inbound('{"jsonrpc":"2.0"}')  # neither result/error nor method
+
+
+@pytest.mark.parametrize("parse", [parse_request, parse_inbound])
+@pytest.mark.parametrize(
+    ("raw", "code", "reason", "hint"),
+    [
+        pytest.param(
+            '{"params":"sample-value"',
+            PARSE_ERROR,
+            "parse_error",
+            "parse error",
+            id="syntax",
+        ),
+        pytest.param(
+            {"method": "sample.method", "params": "sample-value"},
+            INVALID_REQUEST,
+            "invalid_request",
+            "params",
+            id="shape",
+        ),
+    ],
+)
+def test_parse_errors_omit_input_values(
+    parse: Callable[[str | dict[str, Any]], AnyRpcInbound],
+    raw: str | dict[str, Any],
+    code: int,
+    reason: str,
+    hint: str,
+) -> None:
+    with pytest.raises(JsonRpcError) as caught:
+        parse(raw)
+
+    error = error_from_exc(None, caught.value)["error"]
+    assert error["code"] == code
+    assert error["data"]["reason"] == reason
+    assert hint in error["message"]
+    assert "sample-value" not in json.dumps(error)
+    assert "sample-value" not in "".join(traceback.format_exception(caught.value))
 
 
 # ------------------------------------------------------------------ fakes
