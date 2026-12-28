@@ -178,6 +178,31 @@ def test_daemon_check_different_config_kills_and_respawns(
     assert spawned["cmd"] == ["reachy-mini-daemon"]
 
 
+def test_daemon_check_ignores_sim_flag_of_other_processes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A "--sim" on an unrelated process does not make the real daemon a simulated one."""
+    procs = [
+        _FakeProc(7, ["some-tool", "--simulate"]),
+        _FakeProc(42, ["reachy-mini-daemon"]),
+    ]
+    killed = {}
+    called = {"popen": False}
+    monkeypatch.setattr(utils.psutil, "process_iter", lambda *a, **k: iter(procs))
+    monkeypatch.setattr(
+        utils.os, "kill", lambda pid, sig: killed.update(pid=pid, sig=sig)
+    )
+    monkeypatch.setattr(utils.time, "sleep", lambda s: None)
+    monkeypatch.setattr(
+        utils.subprocess,
+        "Popen",
+        lambda *a, **k: called.__setitem__("popen", True),
+    )
+    utils.daemon_check(spawn_daemon=True, use_sim=False)
+    assert killed == {}
+    assert called["popen"] is False
+
+
 def test_daemon_check_not_running_spawns_sim(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
