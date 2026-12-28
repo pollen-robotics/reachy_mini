@@ -799,11 +799,11 @@ class ReachyMini:
             raise RuntimeError("Camera is not initialized.")
 
         # TODO this is false for the raspicam for now
-        assert 0 < u < self.media_manager.camera.resolution[0], (
-            f"u must be in [0, {self.media_manager.camera.resolution[0]}], got {u}."
+        assert 0 <= u < self.media_manager.camera.resolution[0], (
+            f"u must be in [0, {self.media_manager.camera.resolution[0]}), got {u}."
         )
-        assert 0 < v < self.media_manager.camera.resolution[1], (
-            f"v must be in [0, {self.media_manager.camera.resolution[1]}], got {v}."
+        assert 0 <= v < self.media_manager.camera.resolution[1], (
+            f"v must be in [0, {self.media_manager.camera.resolution[1]}), got {v}."
         )
 
         if duration < 0:
