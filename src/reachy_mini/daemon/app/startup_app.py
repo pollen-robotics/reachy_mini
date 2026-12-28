@@ -44,8 +44,9 @@ HEAD_RUB_SHAKING_SAMPLE_RAD_S = 0.02
 # Share of the window spent shaking: a knock is one jolt, a rub keeps going.
 HEAD_RUB_SHAKING_FRACTION = 0.6
 HEAD_RUB_WINDOW_S = 2.0
-# The head sinks for a moment after the motors switch off.
-HEAD_RUB_SETTLE_S = 3.0
+# The head sinks for less than a second after the motors switch off. Longer than
+# needed, this would miss a rub that follows a first touch.
+HEAD_RUB_SETTLE_S = 1.0
 CONVERSATION_APP_NAME = "reachy_mini_conversation_app"
 POST_UPDATE_CHECK_TIMEOUT_S = 3.0
 
