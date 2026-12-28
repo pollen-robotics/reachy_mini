@@ -1,0 +1,1 @@
+ERROR    logs_job_93592e59-e789-424b-a94d-c8720d4d26a6:bg_job_register.py:107 Job 'update' failed with error: space not found
