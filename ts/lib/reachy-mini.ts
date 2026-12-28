@@ -204,6 +204,7 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
     private readonly _videoJitterBufferTargetMs: number;
     private _autoStartFromUrl: boolean;
     private _autoStartAttempted: boolean;
+    private _autoStartTimer: ReturnType<typeof setTimeout> | null = null;
 
     // ─── Public-ish state mirrors ────────────────────────────────────────
     private _state: 'disconnected' | 'connected' | 'streaming' = 'disconnected';
@@ -396,7 +397,8 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
         if (!match) return;
         this._autoStartAttempted = true;
         const peerId = this._preselectedRobotId;
-        setTimeout(() => {
+        this._autoStartTimer = setTimeout(() => {
+            this._autoStartTimer = null;
             if (this._state !== 'connected') return;
             this.startSession(peerId).catch((err) => {
                 log.warn('autoStartFromUrl: startSession rejected:', err);
@@ -1154,6 +1156,11 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
     }
 
     private _disconnect({ forgetToken }: { forgetToken: boolean }): void {
+        if (this._autoStartTimer !== null) {
+            clearTimeout(this._autoStartTimer);
+            this._autoStartTimer = null;
+            this._autoStartAttempted = false;
+        }
         this._supervisor.cancelRedial();
         if (this._sseAbortController) { this._sseAbortController.abort(); this._sseAbortController = null; }
         this._logSubscribers.clear();
