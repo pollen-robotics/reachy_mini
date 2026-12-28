@@ -9,6 +9,7 @@ This exposes:
 
 import asyncio
 import json
+from contextlib import suppress
 from typing import Any, Coroutine
 from uuid import UUID, uuid4
 
@@ -79,7 +80,7 @@ def create_move_task(coro: Coroutine[Any, Any, None]) -> MoveUUID:
     uuid = uuid4()
 
     async def notify_listeners(message: str, details: str = "") -> None:
-        for ws in move_listeners:
+        for ws in move_listeners.copy():
             try:
                 await ws.send_json(
                     {
@@ -89,7 +90,8 @@ def create_move_task(coro: Coroutine[Any, Any, None]) -> MoveUUID:
                     }
                 )
             except (RuntimeError, WebSocketDisconnect):
-                move_listeners.remove(ws)
+                with suppress(ValueError):
+                    move_listeners.remove(ws)
 
     async def wrap_coro() -> None:
         try:
@@ -234,8 +236,10 @@ async def ws_move_updates(
         while True:
             _ = await websocket.receive_text()
     except WebSocketDisconnect:
-        move_listeners.remove(websocket)
+        pass
     finally:
+        with suppress(ValueError):
+            move_listeners.remove(websocket)
         telemetry.session_end(session_key)
 
 
