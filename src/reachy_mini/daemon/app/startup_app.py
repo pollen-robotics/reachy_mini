@@ -35,8 +35,9 @@ STARTUP_APP_ANTENNA_SETTLE_POLLS = 5
 # Head rub on a sleeping robot. A firm rub turns the head, which the motors
 # report even while they are off; a gentle one only shakes it, which the IMU
 # (Wireless) feels. Tuned on recorded rubs, footsteps and knocks.
-# Rubs turn a head joint by 0.017 rad or more; noise and footsteps stay under 0.008.
-HEAD_RUB_MOVED_RAD = 0.009
+# The weakest recorded firm rub turns a head joint by 0.0138 rad, a knock on the
+# table by up to 0.0107.
+HEAD_RUB_MOVED_RAD = 0.012
 # RMS gyro speed over the window: the gentlest recorded rub is just above it.
 HEAD_RUB_SHAKE_RAD_S = 0.03
 HEAD_RUB_SHAKING_SAMPLE_RAD_S = 0.02
