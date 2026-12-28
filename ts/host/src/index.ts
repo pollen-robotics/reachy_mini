@@ -21,18 +21,18 @@ if (typeof window !== 'undefined' && !window.ReachyMini) {
   window.dispatchEvent(new Event('reachymini:ready'));
 }
 
-export { ReachyHost } from './ReachyHost';
-export type { ReachyHostProps } from './ReachyHost';
+export { ReachyHost } from './ReachyHost.js';
+export type { ReachyHostProps } from './ReachyHost.js';
 
-export { mountHost } from './mountHost';
-export type { MountHostOptions, MountedHost } from './mountHost';
+export { mountHost } from './mountHost.js';
+export type { MountHostOptions, MountedHost } from './mountHost.js';
 
-export { connectToHost, connectToHostCredsOnly } from './embed';
+export { connectToHost, connectToHostCredsOnly } from './embed/index.js';
 export type {
   ConnectedHandle,
   ConnectToHostOptions,
   CredsOnlyHandle,
-} from './embed';
+} from './embed/index.js';
 
 // Protocol types (useful for app authors implementing custom
 // flows or unit-testing their dispatcher).
@@ -45,13 +45,13 @@ export type {
   HostToEmbedMsg,
   LeavingReason,
   ThemeMode,
-} from './lib/protocol';
+} from './lib/protocol.js';
 export {
   PROTOCOL_VERSION,
   decodeCredsFromHash,
   encodeCredsToHash,
   isProtocolMessage,
-} from './lib/protocol';
+} from './lib/protocol.js';
 
 // SDK types (re-export so app authors can write
 // `import type { ReachyMiniInstance } from '@pollen-robotics/reachy-mini-sdk/host'`.
@@ -60,4 +60,4 @@ export type {
   ReachyMiniOptions,
   ReachyMiniConstructor,
   RobotInfo,
-} from './lib/sdk-types';
+} from './lib/sdk-types.js';

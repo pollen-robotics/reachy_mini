@@ -23,8 +23,8 @@
  * untouched: we only assign when the global is unset.
  */
 import { ReachyMini } from '@pollen-robotics/reachy-mini-sdk';
-import { mountHost } from '../mountHost';
-import type { MountHostOptions, MountedHost } from '../mountHost';
+import { mountHost } from '../mountHost.js';
+import type { MountHostOptions, MountedHost } from '../mountHost.js';
 
 declare global {
   interface Window {

@@ -37,13 +37,13 @@
 import type {
   ReachyMiniInstance,
   ReachyMiniOptions,
-} from '../lib/sdk-types';
+} from '../lib/sdk-types.js';
 import {
   PROTOCOL_SOURCE,
   PROTOCOL_VERSION,
   decodeCredsFromHash,
   isProtocolMessage,
-} from '../lib/protocol';
+} from '../lib/protocol.js';
 import { fetchRobotsFromCentral } from '../lib/centralRest';
 import { createLogger } from '@pollen-robotics/reachy-mini-sdk';
 import { maybeWarnSdkStale } from '../lib/sdkStaleness';
@@ -57,7 +57,7 @@ import type {
   HostInitMsg,
   HostToEmbedMsg,
   ThemeMode,
-} from '../lib/protocol';
+} from '../lib/protocol.js';
 
 const SDK_READY_TIMEOUT_MS = 8000;
 // Soft deadline for the parent's `host:init` reply. The embed can
