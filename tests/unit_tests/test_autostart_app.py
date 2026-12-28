@@ -13,6 +13,7 @@ from reachy_mini.apps import AppInfo, SourceKind
 from reachy_mini.daemon import jsonrpc_relay, startup_app_config
 from reachy_mini.daemon.app.routers import apps as apps_router
 from reachy_mini.daemon.app.startup_app import (
+    STARTUP_APP_ANTENNA_SETTLE_POLLS,
     AntennaTouchDetector,
     HeadRubDetector,
     _antennas_in_commanded_motion,
@@ -83,11 +84,13 @@ class StubBackend:
         self.goto_target_calls = 0
         self.on_wake_up_callback: Callable[[], None] | None = None
         self.head_joints = [0.0] * 7
+        self.antenna_reads = 0
 
     def get_present_head_joint_positions(self) -> list[float]:
         return self.head_joints
 
     def get_present_antenna_joint_positions(self) -> list[float]:
+        self.antenna_reads += 1
         return self.present
 
     def get_motor_control_mode(self) -> MotorControlMode:
@@ -318,6 +321,19 @@ async def test_antenna_watcher_starts_app_on_touch() -> None:
             await task
 
 
+async def _wait_until(condition: Callable[[], bool], timeout_s: float = 5.0) -> None:
+    """Wait for the watcher to get there, however slow the machine is."""
+    async with asyncio.timeout(timeout_s):
+        while not condition():
+            await asyncio.sleep(0.001)
+
+
+async def _wait_for_polls(backend: StubBackend, polls: int) -> None:
+    """Let the watcher read the antennas ``polls`` more times."""
+    target = backend.antenna_reads + polls
+    await _wait_until(lambda: backend.antenna_reads >= target)
+
+
 @pytest.mark.asyncio
 async def test_antenna_watcher_ignores_the_drop_when_the_motors_switch_off() -> None:
     mgr = StubAppManager(installed=["foo"], catalog=[])
@@ -333,19 +349,19 @@ async def test_antenna_watcher_ignores_the_drop_when_the_motors_switch_off() -> 
     )
 
     try:
-        await asyncio.sleep(0.03)
+        await _wait_for_polls(daemon.backend, 2)
         # The end of a go-to-sleep: the motors go off and the antennas drop
         # under their own weight, with no command.
         daemon.backend.motor_control_mode = MotorControlMode.Disabled
         for position in (0.1, 0.2, 0.3, 0.4):
-            await asyncio.sleep(0.015)
+            await _wait_for_polls(daemon.backend, 1)
             daemon.backend.present = [position, -position]
-        await asyncio.sleep(0.15)
+        await _wait_for_polls(daemon.backend, 2 * STARTUP_APP_ANTENNA_SETTLE_POLLS)
         assert mgr.started == []
 
         # A touch from where they came to rest still starts the app.
         daemon.backend.present = [0.7, -0.4]
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: bool(mgr.started))
         assert mgr.started == ["foo"]
     finally:
         task.cancel()
