@@ -64,6 +64,8 @@ export interface RobotsState {
   error: string | null;
 }
 
+type RobotListUpdate = (robots: RobotInfo[]) => RobotInfo[];
+
 export function useRobots(opts: {
   hfToken: string | null;
   enabled: boolean;
@@ -83,12 +85,15 @@ export function useRobots(opts: {
   const [firstFetchSettled, setFirstFetchSettled] = useState<boolean>(false);
 
   const hasLoadedRef = useRef<boolean>(false);
-  const inflightRef = useRef<AbortController | null>(null);
+  const inflightRef = useRef<{
+    controller: AbortController;
+    updates: RobotListUpdate[];
+  } | null>(null);
   const pollHandleRef = useRef<number | null>(null);
 
   const cancelInflight = useCallback((): void => {
     if (inflightRef.current) {
-      inflightRef.current.abort();
+      inflightRef.current.controller.abort();
       inflightRef.current = null;
     }
   }, []);
@@ -97,7 +102,9 @@ export function useRobots(opts: {
     if (!hfToken) return;
     cancelInflight();
     const controller = new AbortController();
-    inflightRef.current = controller;
+    const updates: RobotListUpdate[] = [];
+    const request = { controller, updates };
+    inflightRef.current = request;
     if (!hasLoadedRef.current) setLoading(true);
     setRefreshing(true);
     try {
@@ -108,20 +115,20 @@ export function useRobots(opts: {
       });
       if (controller.signal.aborted) return;
       if (result.ok) {
-        setRobots(result.robots);
+        // A snapshot can arrive after newer events have already reached the picker.
+        setRobots(updates.reduce((robots, update) => update(robots), result.robots));
         setError(null);
       } else {
         setError(result.reason ?? 'Unknown error');
       }
       hasLoadedRef.current = true;
     } finally {
-      if (inflightRef.current === controller) inflightRef.current = null;
-      setLoading(false);
-      setRefreshing(false);
-      // First fetch of this `enabled` window has now settled either way -
-      // release the "initial loading" floor so the picker can show the list
-      // (or the error / empty state) instead of an endless spinner.
-      setFirstFetchSettled(true);
+      if (inflightRef.current === request) {
+        inflightRef.current = null;
+        setLoading(false);
+        setRefreshing(false);
+        setFirstFetchSettled(true);
+      }
     }
   }, [cancelInflight, hfToken]);
 
@@ -132,6 +139,8 @@ export function useRobots(opts: {
     if (!enabled || !hfToken) {
       hasLoadedRef.current = false;
       setFirstFetchSettled(false);
+      setLoading(false);
+      setRefreshing(false);
       setRobots([]);
       setError(null);
       return;
@@ -159,6 +168,10 @@ export function useRobots(opts: {
     if (!enabled || !hfToken) return;
 
     const signalingUrl = resolveSignalingUrl();
+    const applyRealtimeUpdate = (update: RobotListUpdate): void => {
+      inflightRef.current?.updates.push(update);
+      setRobots(update);
+    };
     const handle: CentralListenerHandle = openCentralListener({
       token: hfToken,
       signalingUrl,
@@ -173,13 +186,18 @@ export function useRobots(opts: {
         droppedAtRef.current = Date.now();
       },
       onList: (producers) => {
+        // A complete realtime list supersedes the pending REST snapshot.
+        cancelInflight();
         setRobots(producers.map(producerToRobotInfo));
         setError(null);
         hasLoadedRef.current = true;
+        setLoading(false);
+        setRefreshing(false);
+        setFirstFetchSettled(true);
       },
       onPeerStatusChanged: (event) => {
         if (event.roles.length === 0) {
-          setRobots((prev) => prev.filter((r) => r.id !== event.peerId));
+          applyRealtimeUpdate((prev) => prev.filter((r) => r.id !== event.peerId));
         } else {
           // (Re)appearance: meta isn't in the event payload, so
           // pull fresh data from REST. Cheaper than a parallel
@@ -188,7 +206,7 @@ export function useRobots(opts: {
         }
       },
       onSessionStateChanged: (event) => {
-        setRobots((prev) =>
+        applyRealtimeUpdate((prev) =>
           prev.map((r) =>
             r.id === event.peerId
               ? { ...r, busy: event.busy, activeApp: event.activeApp }
@@ -205,7 +223,7 @@ export function useRobots(opts: {
     });
 
     return () => handle.close();
-  }, [doFetch, enabled, hfToken]);
+  }, [cancelInflight, doFetch, enabled, hfToken]);
 
   // Report "loading" for the whole first-fetch window of an `enabled`
   // session - including the transition frame before the fetch effect has run -
