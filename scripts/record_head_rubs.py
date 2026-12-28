@@ -93,8 +93,8 @@ def record_take(host: str, port: int, instruction: str) -> list[dict[str, Any]]:
     """Record the head at rest, then the gesture."""
     samples: list[dict[str, Any]] = []
     start: float | None = None
-    cued = False
-    print("  Hands off...", flush=True)
+    countdown = int(REST_S)
+    print("  Hands off, wait for the beep...", flush=True)
     for state in stream_states(host, port):
         if state["control_mode"] != "disabled":
             raise TakeError("the robot is awake: put it to sleep, then try again")
@@ -102,12 +102,15 @@ def record_take(host: str, port: int, instruction: str) -> list[dict[str, Any]]:
             start = state["t"]
         samples.append(to_sample(state, start))
         elapsed = samples[-1]["t"]
-        if elapsed >= REST_S and not cued:
-            print(f"  NOW: {instruction}", flush=True)
-            cued = True
+        if countdown and elapsed >= REST_S - countdown + 1:
+            countdown -= 1
+            if countdown:
+                print(f"  {countdown}...", flush=True)
+            else:
+                print(f"\a  >>> NOW, for {GESTURE_S:.0f} s: {instruction}", flush=True)
         if elapsed >= REST_S + GESTURE_S:
             break
-    print("  Done.")
+    print("\a  Done, stop.")
     return samples
 
 
@@ -217,7 +220,7 @@ def main() -> None:
             take = 1
             while take <= args.takes:
                 print(f"\n{gesture} {take}/{args.takes}: {GESTURES[gesture]}")
-                input("  Press Enter, then take your hands off the robot. ")
+                input("  Press Enter, but do NOT start yet: a beep tells you when. ")
                 try:
                     if gesture == "falling_asleep":
                         samples = record_falling_asleep(args.host, args.port)
