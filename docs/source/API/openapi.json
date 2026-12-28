@@ -2165,6 +2165,9 @@
               }
             }
           },
+          "404": {
+            "description": "Running move not found"
+          },
           "422": {
             "description": "Validation Error",
             "content": {
