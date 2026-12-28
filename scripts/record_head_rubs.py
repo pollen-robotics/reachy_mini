@@ -9,7 +9,8 @@ robot to sleep first, and select no startup app: an antenna touch would start
 it. The script only reads the robot's state, it never moves it: for the
 ``falling_asleep`` takes, wake it up and put it to sleep yourself.
 
-Each take is one JSON file, ``<robot>_<gesture>_<number>.json``. Keep the takes
+Each take is one JSON file, ``<robot>_<gesture>_<number>.json``, and is replayed
+through the detector of this checkout to show what it makes of it. Keep the takes
 the detector gets wrong: they are the most useful ones. Delete a take only when
 the gesture itself was not done as asked.
 """
@@ -25,6 +26,11 @@ from urllib.parse import urlencode
 
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
+
+from reachy_mini.daemon.app.startup_app import (
+    STARTUP_APP_ANTENNA_IDLE_POLL_INTERVAL_S,
+    HeadRubDetector,
+)
 
 DEFAULT_OUTPUT = (
     Path(__file__).resolve().parent.parent
@@ -132,6 +138,30 @@ def record_falling_asleep(host: str, port: int) -> list[dict[str, Any]]:
     return samples
 
 
+def detect_rubs(samples: list[dict[str, Any]]) -> list[float]:
+    """Replay a take at the watcher's pace; return when rubs were detected."""
+    detector = HeadRubDetector()
+    rubs: list[float] = []
+    next_poll = 0.0
+    for sample in samples:
+        if sample["t"] < next_poll:
+            continue
+        next_poll = sample["t"] + STARTUP_APP_ANTENNA_IDLE_POLL_INTERVAL_S
+        if detector.update(sample["t"], sample["joints"], sample["gyro"], asleep=True):
+            rubs.append(sample["t"])
+    return rubs
+
+
+def verdict(gesture: str, rubs: list[float]) -> str:
+    """Say what the detector found, and whether it is right."""
+    found = f"rub at {', '.join(f'{t:.1f} s' for t in rubs)}" if rubs else "no rub"
+    if gesture.endswith("_rub"):
+        right = len(rubs) == 1 and rubs[0] >= REST_S
+    else:
+        right = not rubs
+    return f"{found} ({'as expected' if right else 'WRONG, keep this take'})"
+
+
 def save_take(
     output: Path, robot: str, gesture: str, samples: list[dict[str, Any]]
 ) -> Path:
@@ -199,6 +229,7 @@ def main() -> None:
                 path = save_take(args.output, args.robot, gesture, samples)
                 if all(s["gyro"] is None for s in samples):
                     print("  No IMU data: normal on a Lite, not on a Wireless.")
+                print(f"  Detector: {verdict(gesture, detect_rubs(samples))}")
                 print(f"  Saved {path}")
                 take += 1
     except (KeyboardInterrupt, EOFError):
