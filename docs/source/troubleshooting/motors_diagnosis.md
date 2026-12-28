@@ -68,6 +68,14 @@ Please let some slack to the usb cable to allow the head to move freely, even to
 
 
 
+**The body turns about 160° at wake-up and hits the end stop:**
+
+If, at wake-up, the body rotates by a large angle (about 160°) into its end stop, the black body-turning plate may be mounted 180° off relative to the base foot motor (ID 10).
+
+To confirm it with the Testbench app (daemon off), turn the body by hand so it faces forward, then click "Read Positions". Motor 10 should read about 0°. If it reads about ±180°, the plate is 180° off.
+
+To fix it, unfasten the black body-turning plate, turn it 180° relative to the base foot motor (ID 10), and fasten it again. Motor 10 should then read about 0° facing forward, and the body should move smoothly to ±90°.
+
 **A motor feels broken:**
 
 If one of your motors, **blinks red and feels unusually hard to move when turned off** [(example video here)](https://drive.google.com/file/d/1UHTqUcb21aFThqlr2Qcx23VWqvj_y-ly/view?usp=sharing), and you are 100% sure the motor was in the correct slot.
