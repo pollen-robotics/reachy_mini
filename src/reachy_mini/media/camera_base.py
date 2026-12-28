@@ -108,6 +108,10 @@ class CameraBase(ABC):
         Updates the appsink caps and rescales the intrinsic matrix.
         Delegates pipeline-specific behaviour to ``_apply_resolution()``.
 
+        For a local IPC camera, this configures the reader, not the
+        daemon's camera capture. A size that differs from the daemon's
+        feed may fail negotiation, so frames may not be delivered.
+
         Args:
             resolution: Desired resolution from ``CameraResolution``.
 

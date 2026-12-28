@@ -29,6 +29,12 @@ The SDK `MediaManager` selects the backend automatically:
 - **WEBRTC**: Used when the client is remote. Streams camera + audio over WebRTC.
 - **NO_MEDIA**: Skips all media initialisation (headless operation).
 
+For a **LOCAL** camera, `set_resolution()` changes the client's appsink
+caps and its reported intrinsics; it does not reconfigure the daemon's
+capture or guarantee that the IPC feed can be scaled. Requesting a size
+that differs from the daemon's feed can cause negotiation to fail, leaving the client without
+frames. Use the feed's existing size when reading through local IPC.
+
 [![Reachy Mini Media Client](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/reachymini_media_client.png)]()
 
 ### Web Access
