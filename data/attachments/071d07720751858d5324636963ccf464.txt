@@ -1,0 +1,2 @@
+INFO     reachy_mini.media.camera_gstreamer:camera_gstreamer.py:238 Pipeline latency (live=False, min_latency=0, max_latency=18446744073709551615)
+WARNING  reachy_mini.daemon.app.routers.volume_control_linux:volume_control_linux.py:379 Partial audio device scan: aplay: Command 'aplay' returned non-zero exit status 1.

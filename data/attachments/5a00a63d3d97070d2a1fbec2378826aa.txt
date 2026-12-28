@@ -1,2 +1,0 @@
-INFO     logs_job_83725842-279b-4355-9d6b-e6979bf64724:test_bg_job_register.py:42 working
-INFO     logs_job_83725842-279b-4355-9d6b-e6979bf64724:bg_job_register.py:102 Job 'test' completed successfully
