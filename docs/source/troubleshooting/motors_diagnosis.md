@@ -91,6 +91,13 @@ If you are 100% sure the connection is okay, it can also be a motor not flashed 
 - If **all motors are missing**, check the connection of the "F" central motor (ID10). This motor is the first of the chain and if it's not detected, then all the following motors will not be detected too.
 This motor must be connected to the foot with a 100mm cable and to the head with a 300mm cable. Be sure these cables are well connected on each side and not damaged.
 
+## Replacing a damaged motor
+If a motor is physically damaged (for example after a fall: ratcheting, jerky motion, jams), you can replace it.
+
+- **Which motor to buy:** the motor models are listed in the hardware pages ([Reachy Mini](../platforms/reachy_mini/hardware.md), [Reachy Mini Lite](../platforms/reachy_mini_lite/hardware.md)). They are Dynamixel motors that you can buy from third-party suppliers. Note that the base motor is a custom XC330-M288-PG (an XC330-M288-T with a plastic gear).
+- **Physical replacement:** follow the assembly guide ([Reachy Mini](../platforms/reachy_mini/get_started.md), [Reachy Mini Lite](../platforms/reachy_mini_lite/get_started.md)) backward to remove the damaged motor, then forward to install the new one.
+- **ID and baudrate:** a new motor must be flashed with the ID of the slot it goes into. Follow the [Flashing issue](#flashing-issue) section below.
+
 ### Flashing issue
 If one or more motors are not detected, it can be due to a flashing issue affecting the motor IDs or baudrate. 
 
