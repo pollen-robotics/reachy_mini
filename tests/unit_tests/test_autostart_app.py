@@ -462,7 +462,7 @@ async def test_watcher_wakes_and_starts_app_on_head_rub() -> None:
         await asyncio.sleep(0.1)
         assert mgr.started == []
         daemon.backend.head_joints = [0.02] + [0.0] * 6
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: bool(mgr.started))
 
         assert daemon.backend.wake_up_calls == 1
         assert mgr.started == ["foo"]
