@@ -1033,6 +1033,9 @@ class ReachyMini:
 
     def start_recording(self) -> None:
         """Start recording data."""
+        # Discard a result broadcast before this recording started, so it
+        # cannot satisfy the subsequent stop's wait for recorded data.
+        self.client.get_recorded_data(wait=False)
         self.client.send_command(StartRecordingCmd())
         self.is_recording = True
 

@@ -383,3 +383,27 @@ def test_client_reconnects_when_the_server_hangs_up() -> None:
         assert _wait_for(command_reached_new_line)
         client.disconnect()
         server.shutdown()
+
+
+@patch("reachy_mini.io.ws_client.ws_sync.connect")
+def test_recording_ignores_result_cached_before_start(mock_connect: MagicMock) -> None:
+    """A previous broadcast must not satisfy a later recording's stop."""
+    from reachy_mini.io.protocol import RecordedDataMsg, StopRecordingCmd
+
+    mock_connect.return_value = _make_fake_ws()
+    client = WSClient(host="localhost", port=1234)
+    mini = ReachyMini.__new__(ReachyMini)
+    mini.client = client
+    client._dispatch(RecordedDataMsg(data=[{"owner": "other"}]))
+
+    def send(cmd: object) -> None:
+        if isinstance(cmd, StopRecordingCmd):
+            client._dispatch(RecordedDataMsg(data=[{"owner": "current"}]))
+
+    try:
+        with patch.object(client, "send_command", side_effect=send):
+            mini.start_recording()
+            assert not client.wait_for_recorded_data(timeout=0)
+            assert mini.stop_recording() == [{"owner": "current"}]
+    finally:
+        client.disconnect()
