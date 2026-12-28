@@ -45,6 +45,7 @@ FREQUENCY_HZ = 25.0
 REST_S = 5.0
 GESTURE_S = 6.0
 FALL_ASLEEP_TIMEOUT_S = 60.0
+REPLAYS = 10
 
 GESTURES = {
     "firm_rub": "rub the head firmly, so that it turns a little",
@@ -141,28 +142,36 @@ def record_falling_asleep(host: str, port: int) -> list[dict[str, Any]]:
     return samples
 
 
-def detect_rubs(samples: list[dict[str, Any]]) -> list[float]:
-    """Replay a take at the watcher's pace; return when rubs were detected."""
-    detector = HeadRubDetector()
-    rubs: list[float] = []
-    next_poll = 0.0
-    for sample in samples:
-        if sample["t"] < next_poll:
-            continue
-        next_poll = sample["t"] + STARTUP_APP_ANTENNA_IDLE_POLL_INTERVAL_S
-        if detector.update(sample["t"], sample["joints"], sample["gyro"], asleep=True):
-            rubs.append(sample["t"])
-    return rubs
+def count_detections(samples: list[dict[str, Any]]) -> int:
+    """Replay a take at the watcher's pace; return in how many replays a rub counts.
+
+    The watcher's polls can fall anywhere, and a jolt may show in one sample
+    only: each of the ``REPLAYS`` replays starts a little later.
+    """
+    period = STARTUP_APP_ANTENNA_IDLE_POLL_INTERVAL_S
+    detections = 0
+    for phase in range(REPLAYS):
+        detector = HeadRubDetector()
+        next_poll = phase * period / REPLAYS
+        rub = False
+        for sample, following in zip(samples, samples[1:]):
+            # Each poll reads the latest sample.
+            while next_poll < following["t"]:
+                rub |= detector.update(
+                    next_poll, sample["joints"], sample["gyro"], asleep=True
+                )
+                next_poll += period
+        detections += rub
+    return detections
 
 
-def verdict(gesture: str, rubs: list[float]) -> str:
+def verdict(gesture: str, detections: int) -> str:
     """Say what the detector found, and whether it is right."""
-    found = f"rub at {', '.join(f'{t:.1f} s' for t in rubs)}" if rubs else "no rub"
-    if gesture.endswith("_rub"):
-        right = len(rubs) == 1 and rubs[0] >= REST_S
-    else:
-        right = not rubs
-    return f"{found} ({'as expected' if right else 'WRONG, keep this take'})"
+    right = detections == (REPLAYS if gesture.endswith("_rub") else 0)
+    return (
+        f"rub in {detections} of {REPLAYS} replays "
+        f"({'as expected' if right else 'WRONG: keep this take if you did as asked'})"
+    )
 
 
 def save_take(
@@ -232,7 +241,7 @@ def main() -> None:
                 path = save_take(args.output, args.robot, gesture, samples)
                 if all(s["gyro"] is None for s in samples):
                     print("  No IMU data: normal on a Lite, not on a Wireless.")
-                print(f"  Detector: {verdict(gesture, detect_rubs(samples))}")
+                print(f"  Detector: {verdict(gesture, count_detections(samples))}")
                 print(f"  Saved {path}")
                 take += 1
     except (KeyboardInterrupt, EOFError):
