@@ -2003,6 +2003,30 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
 
     async playMove(
         motion: MoveData,
+        options: PlayMoveOptions = {},
+    ): Promise<PlayMoveResult> {
+        const channel = this._dc;
+        if (!channel || channel.readyState !== 'open') {
+            throw new Error('data channel not open');
+        }
+        if (!motion?.time?.length || !motion?.set_target_data?.length) {
+            throw new Error('playMove: motion must have time + set_target_data');
+        }
+        const uploadId = makeUploadId();
+        this._activeMoveUploadId = uploadId;
+        try {
+            return await this._playMove(channel, uploadId, motion, options);
+        } finally {
+            if (this._activeMoveUploadId === uploadId) {
+                this._activeMoveUploadId = null;
+            }
+        }
+    }
+
+    private async _playMove(
+        channel: RTCDataChannel,
+        uploadId: string,
+        motion: MoveData,
         {
             audioBlob = null,
             audioLeadMs = -100,
@@ -2013,16 +2037,13 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
             startTimeoutMs = 8000,
             onProgress = () => { /* no-op */ },
             onStarted = () => { /* no-op */ },
-        }: PlayMoveOptions = {},
+        }: PlayMoveOptions,
     ): Promise<PlayMoveResult> {
-        if (!this._dc || this._dc.readyState !== 'open') {
-            throw new Error('data channel not open');
-        }
-        if (!motion?.time?.length || !motion?.set_target_data?.length) {
-            throw new Error('playMove: motion must have time + set_target_data');
-        }
-        const uploadId = makeUploadId();
-        this._activeMoveUploadId = uploadId;
+        const send = (command: unknown): void => {
+            if (this._dc !== channel || !this._sendCommand(command)) {
+                throw new Error('data channel closed mid-upload');
+            }
+        };
 
         const moveDict = {
             description,
@@ -2049,7 +2070,7 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
             encoding: effectiveEncoding,
         });
 
-        this._sendCommand({
+        send({
             type: 'upload_move_start',
             upload_id: uploadId,
             total_chunks: totalChunks,
@@ -2057,11 +2078,11 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
             encoding: effectiveEncoding,
         });
         for (let i = 0; i < totalChunks; i++) {
-            if (this._dc.bufferedAmount > UPLOAD_BUFFERED_HIGH_WATER) {
-                await this._awaitDataChannelDrain();
+            if (channel.bufferedAmount > UPLOAD_BUFFERED_HIGH_WATER) {
+                await this._awaitDataChannelDrain(channel);
             }
             const start = i * UPLOAD_CHUNK_SIZE;
-            this._sendCommand({
+            send({
                 type: 'upload_move_chunk',
                 upload_id: uploadId,
                 chunk_index: i,
@@ -2069,7 +2090,7 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
             });
             onProgress({ phase: 'upload', sent: i + 1, total: totalChunks });
         }
-        this._sendCommand({ type: 'upload_move_finish', upload_id: uploadId });
+        send({ type: 'upload_move_finish', upload_id: uploadId });
         onProgress({ phase: 'uploaded', sent: totalChunks, total: totalChunks });
 
         if (audioBlob) {
@@ -2082,7 +2103,7 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
                 total: audioTotal,
                 bytes: audioB64.length,
             });
-            this._sendCommand({
+            send({
                 type: 'upload_audio_start',
                 upload_id: uploadId,
                 total_chunks: audioTotal,
@@ -2090,11 +2111,11 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
                 description,
             });
             for (let i = 0; i < audioTotal; i++) {
-                if (this._dc.bufferedAmount > UPLOAD_BUFFERED_HIGH_WATER) {
-                    await this._awaitDataChannelDrain();
+                if (channel.bufferedAmount > UPLOAD_BUFFERED_HIGH_WATER) {
+                    await this._awaitDataChannelDrain(channel);
                 }
                 const start = i * UPLOAD_CHUNK_SIZE;
-                this._sendCommand({
+                send({
                     type: 'upload_audio_chunk',
                     upload_id: uploadId,
                     chunk_index: i,
@@ -2102,11 +2123,11 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
                 });
                 onProgress({ phase: 'audio-upload', sent: i + 1, total: audioTotal });
             }
-            this._sendCommand({ type: 'upload_audio_finish', upload_id: uploadId });
+            send({ type: 'upload_audio_finish', upload_id: uploadId });
             onProgress({ phase: 'audio-uploaded', sent: audioTotal, total: audioTotal });
         }
 
-        this._sendCommand({
+        send({
             type: 'play_uploaded_move',
             upload_id: uploadId,
             play_frequency: playFrequency,
@@ -2154,9 +2175,6 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
                 debugLabel: 'play_uploaded_move final',
             },
         );
-        if (this._activeMoveUploadId === uploadId) {
-            this._activeMoveUploadId = null;
-        }
         return final as PlayMoveResult;
     }
 
@@ -2190,7 +2208,7 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
         });
         for (let i = 0; i < total; i++) {
             if (this._dc.bufferedAmount > UPLOAD_BUFFERED_HIGH_WATER) {
-                await this._awaitDataChannelDrain();
+                await this._awaitDataChannelDrain(this._dc);
             }
             const start = i * UPLOAD_CHUNK_SIZE;
             this._sendCommand({
@@ -2252,10 +2270,10 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
         return this._pending.awaitBroadcast(predicate, opts);
     }
 
-    private async _awaitDataChannelDrain(): Promise<void> {
-        while (this._dc && this._dc.bufferedAmount > UPLOAD_BUFFERED_LOW_WATER) {
+    private async _awaitDataChannelDrain(channel: RTCDataChannel): Promise<void> {
+        while (channel.bufferedAmount > UPLOAD_BUFFERED_LOW_WATER) {
             await new Promise<void>((r) => setTimeout(r, 30));
-            if (!this._dc || this._dc.readyState !== 'open') {
+            if (this._dc !== channel || channel.readyState !== 'open') {
                 throw new Error('data channel closed mid-upload');
             }
         }
