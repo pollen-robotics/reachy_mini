@@ -85,6 +85,14 @@ It's probably a broken motor.
 First, try to update your robot to the latest software version, then reboot it. This will reflash your motors.
 If the issue persists, please contact support.
 
+**The body does not turn over its full range (resistance or blocking):**
+
+If, with torque off, the body (base rotation, motor 10) feels gritty or blocks at certain angles with no visible obstacle:
+
+1. Check whether the cable running from the foot into servo 10 binds at those angles. Turn the body slowly and watch the cable, and give it more slack if it is pulled or pinched.
+2. If the cable is not the cause, the only reliable test for mechanical damage is to remove the servo and turn it by hand, without any cable attached. If it still feels gritty or blocks, the servo (gearbox) is damaged.
+3. In that case, please contact support.
+
 **2. Some motors are not detected:**.
 
 ![Some_motors_missing](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/missing_motors.png)
