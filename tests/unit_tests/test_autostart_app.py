@@ -401,6 +401,30 @@ def test_head_rub_detector_counts_a_gentle_shake_that_keeps_going(
     assert _count_rubs(HeadRubDetector(), readings) == rubs
 
 
+HEAD_RUB_TAKES = sorted((Path(__file__).parent / "data" / "head_rubs").glob("*.json"))
+
+
+@pytest.mark.parametrize("path", HEAD_RUB_TAKES, ids=lambda p: p.stem)
+def test_head_rub_detector_on_recordings(path: Path) -> None:
+    """Recorded rubs count, the rest does not, wherever the 10 Hz polls fall."""
+    take = json.loads(path.read_text(encoding="utf-8"))
+    samples = take["samples"]
+    detected = []
+    for phase in range(10):
+        detector = HeadRubDetector()
+        next_poll = phase / 100
+        rubs = 0
+        for sample, following in zip(samples, samples[1:]):
+            # Each poll reads the latest sample.
+            while next_poll < following["t"]:
+                rubs += detector.update(
+                    next_poll, sample["joints"], sample["gyro"], asleep=True
+                )
+                next_poll += 0.1
+        detected.append(rubs > 0)
+    assert detected == [take["gesture"].endswith("_rub")] * 10
+
+
 @pytest.mark.asyncio
 async def test_watcher_wakes_and_starts_app_on_head_rub() -> None:
     mgr = StubAppManager(installed=["foo"], catalog=[])
