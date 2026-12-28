@@ -26,7 +26,7 @@ import {
 } from './lib/settings';
 import { useThemeMode } from './lib/themeMode';
 import { darkTheme, lightTheme } from './lib/theme';
-import type { ConfigPayload } from './lib/protocol';
+import type { ConfigPayload } from './lib/protocol.js';
 
 export interface ReachyHostProps {
   /** App's display name. Required - shown in top bar, passed to

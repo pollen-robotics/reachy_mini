@@ -22,12 +22,12 @@
  * working — we only assign when the global is missing.
  */
 import { ReachyMini } from '@pollen-robotics/reachy-mini-sdk';
-import { connectToHost, connectToHostCredsOnly } from '../embed';
+import { connectToHost, connectToHostCredsOnly } from '../embed/index.js';
 import type {
   ConnectedHandle,
   ConnectToHostOptions,
   CredsOnlyHandle,
-} from '../embed';
+} from '../embed/index.js';
 
 declare global {
   interface Window {

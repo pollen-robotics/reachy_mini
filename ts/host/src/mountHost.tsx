@@ -27,7 +27,7 @@ import { createRoot, type Root } from 'react-dom/client';
 
 import { ReachyHost } from './ReachyHost';
 import { clearSignedOutFlag, seedDevToken } from './lib/settings';
-import type { ConfigPayload } from './lib/protocol';
+import type { ConfigPayload } from './lib/protocol.js';
 
 export interface MountHostOptions {
   /** REQUIRED. Passed to the SDK + shown in the top bar. */
