@@ -1,6 +1,8 @@
 """Tests for the local IPC camera's startup frame using a synthetic source."""
 
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from logging import Logger
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -9,7 +11,7 @@ import pytest
 
 from reachy_mini.media import camera_gstreamer
 from reachy_mini.media.camera_constants import ReachyMiniLiteCamSpecs
-from reachy_mini.media.camera_gstreamer import GLib, Gst, GStreamerCamera
+from reachy_mini.media.camera_gstreamer import GLib, Gst, GstApp, GStreamerCamera
 
 
 @pytest.fixture
@@ -96,3 +98,51 @@ def test_close_clears_startup_frame(
         monkeypatch.setattr(camera_gstreamer, "time", SimpleNamespace(monotonic=clock))
         camera.open()
     assert camera.read() is None
+
+
+@pytest.mark.parametrize("reopen", [False, True], ids=["closed", "reopened"])
+def test_pending_open_cannot_restore_old_startup_frame(
+    camera: GStreamerCamera, monkeypatch: pytest.MonkeyPatch, reopen: bool
+) -> None:
+    """A sample pulled before close cannot replace the current startup cache."""
+    sample_pulled = Event()
+    finish_open = Event()
+    get_sample = camera_gstreamer.get_sample
+    queue_after_reopen = reopen
+
+    def pause_after_first_sample(
+        sink: GstApp.AppSink, logger: Logger, timeout_ns: int = 20_000_000
+    ) -> bytes | None:
+        nonlocal queue_after_reopen
+        if sample_pulled.is_set() and queue_after_reopen:
+            # The reopened pipeline is now ready to accept a synthetic frame.
+            push_frame(camera, 22)
+            queue_after_reopen = False
+        frame = get_sample(sink, logger, timeout_ns)
+        if frame is not None and not sample_pulled.is_set():
+            sample_pulled.set()
+            finish_open.wait(timeout=5)
+        return frame
+
+    monkeypatch.setattr(camera_gstreamer, "get_sample", pause_after_first_sample)
+    push_frame(camera, 11)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending_open = executor.submit(camera.open)
+        try:
+            assert sample_pulled.wait(timeout=5)
+            camera.close()
+            assert camera.pipeline.get_state(0).state == Gst.State.NULL
+            if reopen:
+                camera.open()
+            assert not pending_open.done()
+        finally:
+            finish_open.set()
+        pending_open.result(timeout=5)
+
+    frame = camera.read()
+    if reopen:
+        assert frame is not None
+        assert (frame == 22).all()
+        assert camera.read() is None
+    else:
+        assert frame is None
