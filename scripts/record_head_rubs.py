@@ -6,7 +6,8 @@ Usage:
 
 The recordings are the data to tune and test ``HeadRubDetector`` on. Put the
 robot to sleep first, and select no startup app: an antenna touch would start
-it. The script only reads the robot's state, it never moves it.
+it. The script only reads the robot's state, it never moves it: for the
+``falling_asleep`` takes, wake it up and put it to sleep yourself.
 
 Each take is one JSON file, ``<robot>_<gesture>_<number>.json``. Keep the takes
 the detector gets wrong: they are the most useful ones. Delete a take only when
@@ -37,6 +38,7 @@ FREQUENCY_HZ = 25.0
 # The detector wants the head at rest for 3 s before a rub.
 REST_S = 5.0
 GESTURE_S = 6.0
+FALL_ASLEEP_TIMEOUT_S = 60.0
 
 GESTURES = {
     "firm_rub": "rub the head firmly, so that it turns a little",
@@ -44,6 +46,7 @@ GESTURES = {
     "knock": "knock ONCE on the table, then keep your hands off",
     "footsteps": "walk around the robot, without touching it or the table",
     "still": "do nothing",
+    "falling_asleep": "with the robot AWAKE, put it to sleep from the app",
 }
 
 
@@ -102,6 +105,33 @@ def record_take(host: str, port: int, instruction: str) -> list[dict[str, Any]]:
     return samples
 
 
+def record_falling_asleep(host: str, port: int) -> list[dict[str, Any]]:
+    """Record the head from the moment the motors switch off."""
+    samples: list[dict[str, Any]] = []
+    first: float | None = None
+    start: float | None = None
+    for state in stream_states(host, port):
+        asleep = state["control_mode"] == "disabled"
+        if first is None:
+            if asleep:
+                raise TakeError("the robot already sleeps: wake it up, then try again")
+            print("  NOW: put the robot to sleep, and keep your hands off", flush=True)
+            first = state["t"]
+        if start is None:
+            if not asleep:
+                if state["t"] - first > FALL_ASLEEP_TIMEOUT_S:
+                    raise TakeError("the robot did not fall asleep")
+                continue
+            start = state["t"]
+        elif not asleep:
+            raise TakeError("the robot woke up")
+        samples.append(to_sample(state, start))
+        if samples[-1]["t"] >= REST_S + GESTURE_S:
+            break
+    print("  Done.")
+    return samples
+
+
 def save_take(
     output: Path, robot: str, gesture: str, samples: list[dict[str, Any]]
 ) -> Path:
@@ -110,7 +140,7 @@ def save_take(
     take = {
         "robot": robot,
         "gesture": gesture,
-        "gesture_start_s": REST_S,
+        "gesture_start_s": 0.0 if gesture == "falling_asleep" else REST_S,
         "samples": samples,
     }
     number = 1
@@ -159,7 +189,10 @@ def main() -> None:
                 print(f"\n{gesture} {take}/{args.takes}: {GESTURES[gesture]}")
                 input("  Press Enter, then take your hands off the robot. ")
                 try:
-                    samples = record_take(args.host, args.port, GESTURES[gesture])
+                    if gesture == "falling_asleep":
+                        samples = record_falling_asleep(args.host, args.port)
+                    else:
+                        samples = record_take(args.host, args.port, GESTURES[gesture])
                 except TakeError as e:
                     print(f"  Not saved: {e}.")
                     continue
