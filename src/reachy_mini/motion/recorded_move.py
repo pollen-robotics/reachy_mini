@@ -228,7 +228,8 @@ class RecordedMoves:
         for move_path in move_paths:
             move_name = move_path.stem
 
-            move = json.load(open(move_path, "r"))
+            with open(move_path, encoding="utf-8") as move_file:
+                move = json.load(move_file)
             self.moves[move_name] = move
 
             self.sounds[move_name] = next(
