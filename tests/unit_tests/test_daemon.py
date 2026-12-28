@@ -3,6 +3,7 @@ import re
 import threading
 import time
 from typing import Generator
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -10,6 +11,7 @@ import uvicorn
 
 from reachy_mini.daemon.app.main import CORS_ORIGIN_REGEX, Args, create_app
 from reachy_mini.daemon.daemon import Daemon
+from reachy_mini.kinematics import AnalyticalKinematics
 from reachy_mini.reachy_mini import ReachyMini
 from reachy_mini.utils.discovery import DiscoveredRobot
 
@@ -83,6 +85,38 @@ async def test_daemon_multiple_start_stop() -> None:
     daemon2, server2, thread2, _port2 = _start_app_server()
     await daemon2.stop(goto_sleep_on_stop=False)
     _stop_app_server(server2, thread2)
+
+
+@pytest.mark.asyncio
+async def test_restart_preserves_backend_settings() -> None:
+    daemon = Daemon(no_media=True)
+    # Use the real mockup backend without the optional Placo engine.
+    with (
+        patch(
+            "reachy_mini.kinematics.PlacoKinematics",
+            return_value=AnalyticalKinematics(),
+        ),
+        patch.object(daemon, "_setup_backend", wraps=daemon._setup_backend) as setup,
+    ):
+        try:
+            state = await daemon.start(
+                mockup_sim=True,
+                wake_up_on_start=False,
+                kinematics_engine="Placo",
+                check_collision=True,
+                hardware_config_filepath="custom-hardware.yaml",
+            )
+            assert state == "running"
+            assert await daemon.restart() == "running"
+            assert setup.call_count == 2
+            assert setup.call_args.kwargs["kinematics_engine"] == "Placo"
+            assert setup.call_args.kwargs["check_collision"] is True
+            assert (
+                setup.call_args.kwargs["hardware_config_filepath"]
+                == "custom-hardware.yaml"
+            )
+        finally:
+            await daemon.stop(goto_sleep_on_stop=False)
 
 
 def test_daemon_client_disconnection(shared_daemon: tuple[Daemon, int]) -> None:
