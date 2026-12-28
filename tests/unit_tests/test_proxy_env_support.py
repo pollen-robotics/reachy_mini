@@ -470,3 +470,27 @@ def test_every_session_request_passes_an_explicit_proxy() -> None:
         "explicit proxy=proxy_for(url) with the request's own URL (see "
         f"utils/proxy.py). Offenders: {offenders}"
     )
+
+@pytest.mark.usefixtures("_clean_proxy_env")
+def test_no_proxy_matches_explicit_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A port-qualified exclusion only bypasses the matching port."""
+    monkeypatch.setenv("https_proxy", "http://proxy.test:8080")
+    monkeypatch.setenv("no_proxy", "example.test:8443")
+    assert proxy_for("https://example.test:8443/path") is None
+    assert proxy_for("https://example.test:9443/path") == "http://proxy.test:8080"
+
+
+@pytest.mark.usefixtures("_clean_proxy_env")
+def test_no_proxy_host_matches_url_with_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A host-only exclusion keeps working when the URL has a port."""
+    monkeypatch.setenv("https_proxy", "http://proxy.test:8080")
+    monkeypatch.setenv("no_proxy", "example.test")
+    assert proxy_for("https://example.test:8443/path") is None
+
+@pytest.mark.usefixtures("_clean_proxy_env")
+def test_no_proxy_matches_bracketed_ipv6_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An IPv6 literal retains its brackets when matching an explicit port."""
+    monkeypatch.setenv("https_proxy", "http://proxy.test:8080")
+    monkeypatch.setenv("no_proxy", "[::1]:8443")
+    assert proxy_for("https://[::1]:8443/path") is None
+    assert proxy_for("https://[::1]:9443/path") == "http://proxy.test:8080"

@@ -65,6 +65,7 @@ def proxy_for(url: str) -> str | None:
     try:
         parts = urlsplit(url)
         host = parts.hostname
+        port = parts.port
     except ValueError:
         # Malformed URL (e.g. bad IPv6 literal): let the HTTP client produce
         # its own error for it; resolving "no proxy" must never raise.
@@ -73,7 +74,14 @@ def proxy_for(url: str) -> str | None:
         return None
     try:
         # Honours NO_PROXY (and platform bypass rules on macOS/Windows).
-        if proxy_bypass(host):
+        # The stdlib accepts host:port exclusions, but host-only exclusions
+        # also need to match URLs with an explicit port.
+        url_host = f"[{host}]" if ":" in host else host
+        if (
+            proxy_bypass(host)
+            or (url_host != host and proxy_bypass(url_host))
+            or (port is not None and proxy_bypass(f"{url_host}:{port}"))
+        ):
             return None
     except (TypeError, OSError):
         # A failed bypass lookup means "don't bypass" — the request still
