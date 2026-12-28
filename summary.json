@@ -8,27 +8,27 @@
   "status": "passed",
   "hasComparisonHistory": true,
   "newTests": [
-    "0c1d4fc398df240e9ead84bce1b0a569",
-    "512922cdd405bc11af033d6f2260111a",
-    "6eaea3c04a873b4d3cd313aa4ca2e7ed"
+    "50e884eceeb664cc0b3cadc911fd2607",
+    "146fa022740b1851af6ba7900f697661",
+    "d93b5b6fdfb0329455ad85df2ad6739b"
   ],
   "flakyTests": [],
   "retryTests": [],
   "name": "Reachy Mini Tests",
-  "duration": 172864195,
-  "createdAt": 1797716670724,
+  "duration": 172863479,
+  "createdAt": 1798644690868,
   "plugin": "Awesome",
   "meta": {
-    "reportId": "b2ea39f3-482f-4038-a75d-b210be014022",
+    "reportId": "8dcc6ccb-5694-4e31-8cf5-9111a6ba178f",
     "singleFile": false,
     "withTestResultsLinks": true
   },
   "pluginId": "awesome",
   "pullRequestHref": "",
-  "jobHref": "https://github.com/pollen-robotics/reachy_mini/actions/runs/50164364689",
-  "commitSha": "67514b7b4e622db14cc9710f002a27bc70901f6d",
-  "commitHref": "https://github.com/pollen-robotics/reachy_mini/commit/67514b7b4e622db14cc9710f002a27bc70901f6d",
-  "ciRunHref": "https://github.com/pollen-robotics/reachy_mini/actions/runs/50164364689",
+  "jobHref": "https://github.com/pollen-robotics/reachy_mini/actions/runs/52326155223",
+  "commitSha": "57ccd58695b1855353d4d94f09673da543a96548",
+  "commitHref": "https://github.com/pollen-robotics/reachy_mini/commit/57ccd58695b1855353d4d94f09673da543a96548",
+  "ciRunHref": "https://github.com/pollen-robotics/reachy_mini/actions/runs/52326155223",
   "ciRunName": "Allure Report",
   "href": "awesome/",
   "coverage": 68
