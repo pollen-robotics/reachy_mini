@@ -110,6 +110,28 @@ doesn't care.
 
 ## 2. Quickstart: clone a reference app
 
+### Set up your computer
+
+You need two tools before you clone an app (the
+[no-build path](#115-alternative-bare-html--cdn-no-bundler) needs
+neither):
+
+- **Git**, to download the app: see the Git part of the
+  [installation guide](../docs/source/SDK/installation.md).
+- **Node.js**, to run and build it: install the LTS version from the
+  [Node.js download page](https://nodejs.org/en/download). It comes with
+  `npm`, which installs everything else, including the SDK.
+
+Open a new terminal and check that both work:
+
+```bash
+git --version
+node --version   # v22.12 or newer
+npm --version
+```
+
+### Pick an app and clone it
+
 Pick the reference closest to your needs and clone its repo from Hugging Face:
 
 | Reference app                       | Stack                       | Use it for                                  |
