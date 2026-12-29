@@ -10,6 +10,7 @@ It uses Jinja2 templates to generate the necessary files for the app project.
 import argparse
 import importlib
 import logging
+import os
 import threading
 import traceback
 from abc import ABC, abstractmethod
@@ -17,10 +18,31 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlparse
 
+from reachy_mini.apps import DAEMON_PORT_ENV
 from reachy_mini.reachy_mini import ReachyMini
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
+
+DEFAULT_DAEMON_PORT = 8000
+
+
+def _daemon_port_from_env() -> int:
+    """Return the daemon port set in DAEMON_PORT_ENV, or the default port."""
+    value = os.environ.get(DAEMON_PORT_ENV)
+    if value is None:
+        return DEFAULT_DAEMON_PORT
+    try:
+        port = int(value)
+    except ValueError:
+        port = 0
+    if not 0 < port < 65536:
+        logging.getLogger("reachy_mini.app").warning(
+            f"Ignoring {DAEMON_PORT_ENV}={value!r}: not a port number. "
+            f"Using {DEFAULT_DAEMON_PORT}."
+        )
+        return DEFAULT_DAEMON_PORT
+    return port
 
 
 class ReachyMiniApp(ABC):
@@ -36,9 +58,16 @@ class ReachyMiniApp(ABC):
         self.error: str = ""
         self.logger = logging.getLogger("reachy_mini.app")
 
+        # Port of the daemon's FastAPI server: the daemon that starts the app
+        # passes its own, which differs from the default when it was started
+        # with --fastapi-port.
+        self.daemon_port = _daemon_port_from_env()
+
         # Detect if daemon is available on localhost
         # If yes, use localhost connection. If no, use multicast scouting for remote daemon.
-        self.daemon_on_localhost = self._check_daemon_on_localhost()
+        self.daemon_on_localhost = self._check_daemon_on_localhost(
+            port=self.daemon_port
+        )
         self.logger.info(f"Daemon on localhost: {self.daemon_on_localhost}")
 
         # Media backend is now auto-detected by ReachyMini, just use "default"
@@ -144,6 +173,7 @@ class ReachyMiniApp(ABC):
             connection_mode: Literal["localhost_only", "network"] = (
                 "localhost_only" if self.daemon_on_localhost else "network"
             )
+            kwargs.setdefault("port", self.daemon_port)
 
             with ReachyMini(
                 media_backend=self.media_backend,
