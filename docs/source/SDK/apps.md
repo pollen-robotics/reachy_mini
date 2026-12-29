@@ -203,12 +203,17 @@ You can run your app's `main.py` directly for quick iteration (make sure the dae
 python -m my_app.main
 ```
 
+The app runs on your computer. With a Wireless on the same network, it controls the robot over Wi-Fi.
+
 ### 3. Run it through the daemon
 
-Install your app locally and start it the way the daemon does for users (as a subprocess, stopped with `SIGINT`):
+Install your app where the daemon runs, and start it the way the daemon does for users (as a subprocess, stopped with `SIGINT`):
+
+- **Lite:** the daemon runs on your computer. Use the commands below, in the environment where you run `reachy-mini-daemon`.
+- **Wireless:** the daemon runs inside the robot. Follow the [Development Workflow](../platforms/reachy_mini/development_workflow.md) to put your app on the robot and install it there, then use the two `curl` commands below.
 
 ```bash
-# Install in development mode
+# Install in development mode (Lite)
 uv pip install -e /path/to/my_app
 
 # Start, then stop it (<HOST> as in "Via the REST API" below)
@@ -381,6 +386,7 @@ sudo journalctl -u reachy-mini-daemon --since '5 min ago' | grep -v "uvicorn\|GE
 | Problem | Solution |
 |---------|----------|
 | "An app is already running" | Stop the current app first: `curl -X POST http://<HOST>/api/apps/stop-current-app` (`<HOST>` is `localhost:8000` on Lite, `reachy-mini.local:8000` on Wireless) |
+| The app runs but the robot doesn't move | The robot may be asleep with its motors off, for example after an app ended by itself. Wake it up: `curl -X POST http://<HOST>/api/motors/set_mode/enabled`, then `curl -X POST http://<HOST>/api/move/play/wake_up` |
 | Daemon in a bad state | Restart it: `sudo systemctl restart reachy-mini-daemon` (wait ~30s before starting an app) |
 | App not picking up code changes | Restart the app. If you deployed manually, also clear bytecode: `rm -rf __pycache__` |
 
