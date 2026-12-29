@@ -999,6 +999,8 @@ You can play back a sound while recording simultaneously to test the echo cancel
 <summary><strong>Motor '<name>' hardware errors: ['Input Voltage Error']</strong></summary>
 We are using a higher voltage on Reachy Mini, it's on purpose :)
 
+The motors' nominal voltage is 6 V, but about 7.4 V is within their specs and is what Reachy Mini is designed to supply (the supply range is 6.8 - 7.6 V). So a reading around 7.5 V at the motors is normal.
+
 </details>
 
 <details>
