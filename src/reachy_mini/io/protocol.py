@@ -76,6 +76,9 @@ class RobotBackendStatus(BaseModel):
     error: str | None = None
     # Errors each motor reports, by motor name; motors without any are left out.
     hardware_errors: dict[str, list[str]] = {}
+    # Motors whose torque is off although motor_control_mode is enabled: they
+    # ignore every motion command.
+    motors_off: list[str] = []
 
 
 class MujocoBackendStatus(BaseModel):

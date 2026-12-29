@@ -4637,6 +4637,14 @@
             "type": "object",
             "title": "Hardware Errors",
             "default": {}
+          },
+          "motors_off": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Motors Off",
+            "default": []
           }
         },
         "type": "object",

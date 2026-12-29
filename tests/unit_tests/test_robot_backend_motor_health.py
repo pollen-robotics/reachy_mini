@@ -41,6 +41,9 @@ def backend() -> RobotBackend:
     b.c = FakeController()  # type: ignore[assignment]
     b.logger = logging.getLogger("test_motor_health")
     b.motor_control_mode = MotorControlMode.Enabled
+    b._torque_enabled = True
+    b._partial_torque_override = False
+    b._motors_seen_off = set()
     b._status = RobotBackendStatus(
         ready=True,
         motor_control_mode=MotorControlMode.Enabled,
@@ -65,3 +68,48 @@ def test_status_leaves_out_the_expected_voltage_error(backend: RobotBackend) -> 
     backend.c.registers[11][HARDWARE_ERROR] = INPUT_VOLTAGE
     backend._check_motor_health()
     assert backend._status.hardware_errors == {}
+
+
+def test_status_names_a_motor_that_lost_its_torque(
+    backend: RobotBackend, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Reported at the second check, logged once, and cleared when it is back on."""
+    backend.c.registers[11][TORQUE_ENABLE] = 0
+    backend._check_motor_health()
+    assert backend._status.motors_off == []
+    for _ in range(3):
+        backend._check_motor_health()
+        assert backend._status.motors_off == ["stewart_1"]
+    assert caplog.text.count("have no torque") == 1
+
+    backend.c.registers[11][TORQUE_ENABLE] = 1
+    backend._check_motor_health()
+    assert backend._status.motors_off == []
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        {"motor_control_mode": MotorControlMode.Disabled, "_torque_enabled": False},
+        {"motor_control_mode": MotorControlMode.GravityCompensation},
+        {"_partial_torque_override": True},
+    ],
+    ids=["disabled", "gravity compensation", "motors switched one by one"],
+)
+def test_motors_off_on_purpose_are_not_reported(
+    backend: RobotBackend, state: dict[str, object]
+) -> None:
+    for name, value in state.items():
+        setattr(backend, name, value)
+    backend.c.registers[11][TORQUE_ENABLE] = 0
+    for _ in range(3):
+        backend._check_motor_health()
+    assert backend._status.motors_off == []
+
+
+def test_a_motor_that_does_not_answer_is_not_called_off(backend: RobotBackend) -> None:
+    backend.c.silent.add(11)
+    backend.c.registers[18][TORQUE_ENABLE] = 0
+    for _ in range(2):
+        backend._check_motor_health()
+    assert backend._status.motors_off == ["left_antenna"]
