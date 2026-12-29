@@ -49,24 +49,30 @@ If any are missing:
 
 ### Step 3: Create Virtual Environment
 
+**Use Python 3.12**, the version the installation guide recommends. Always pin it: without a version, `uv` picks the newest Python, which the SDK may not support yet.
+
+**On Linux**, first follow `docs/source/SDK/gstreamer-installation.md`: GStreamer has to be installed by hand. For a Lite, also set the USB permissions (Linux steps of `docs/source/SDK/installation.md`).
+
+The `mujoco` extra adds the simulation, to test apps without a robot.
+
 Ask user preference, or use defaults:
 
 **With uv (preferred, faster):**
 ```bash
 cd ~/reachy_mini_resources
-uv venv .venv
+uv venv .venv --python 3.12
 source .venv/bin/activate  # Linux/macOS
 # or: .venv\Scripts\activate  # Windows
-uv pip install reachy-mini
+uv pip install "reachy-mini[mujoco]"
 ```
 
-**With standard venv (fallback):**
+**With standard venv (fallback):** check first that `python --version` shows 3.12.
 ```bash
 cd ~/reachy_mini_resources
 python -m venv .venv
 source .venv/bin/activate  # Linux/macOS
 # or: .venv\Scripts\activate  # Windows
-pip install reachy-mini
+pip install "reachy-mini[mujoco]"
 ```
 
 **Installing uv** (if user agrees):

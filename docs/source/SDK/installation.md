@@ -75,7 +75,7 @@ A **command line** (also called terminal or command prompt) is a text-based inte
 
 | Tool | Version | Purpose |
 |------|---------|---------|
-| 🐍 **Python** | 3.10 - 3.12 | Run Reachy Mini SDK |
+| 🐍 **Python** | 3.11 - 3.12 | Run Reachy Mini SDK |
 | 📂 **Git** | Latest | Download source code and apps |
 | 📦 **Git LFS** | Latest | Download model assets |
 
