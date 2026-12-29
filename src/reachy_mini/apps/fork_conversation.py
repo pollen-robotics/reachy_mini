@@ -19,8 +19,14 @@ CONVERSATION_APP_REPO = (
 CONVERSATION_APP_PACKAGE = "reachy_mini_conversation_app"
 CONVERSATION_TEMPLATE_DIR = Path(__file__).parent / "templates" / "fork_conversation"
 
-_CLEANUP_DIRS = [".github", ".idea", ".vscode"]
-_CLEANUP_FILES = ["uv.lock", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md"]
+# The tests check the conversation app itself: many need the profiles removed below.
+_CLEANUP_DIRS = [".github", ".idea", ".vscode", "tests"]
+_CLEANUP_FILES = [
+    "uv.lock",
+    "CONTRIBUTING.md",
+    "CODE_OF_CONDUCT.md",
+    "allurerc.mjs",  # Test report settings
+]
 
 
 def create_from_conversation_app(
