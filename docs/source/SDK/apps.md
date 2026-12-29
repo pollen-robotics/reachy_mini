@@ -58,12 +58,11 @@ Always use the CLI tool to create apps — it generates the correct structure, m
 # Install reachy-mini if not already done
 uv pip install reachy-mini
 
-# Create and publish in one step (recommended)
-reachy-mini-app-assistant create my_app_name /path/to/destination --publish
-
-# Or create locally first
+# Create the app on your computer: nothing goes online
 reachy-mini-app-assistant create my_app_name /path/to/destination
 ```
+
+Once it starts, [publish it as a private Space](#publishing-to-hugging-face): you get an online copy and a Git history, and only you can see it. To do both in one step, add `--publish --private` to the command above. With `--publish` alone, the Space is **public** right away.
 
 > **Never create app folders manually.** The assistant handles boilerplate, Hugging Face tags, entry points, and the correct package structure. Manual creation leads to subtle issues that are hard to debug.
 
@@ -247,28 +246,55 @@ not replace a running local app or an active remote session.
 
 ### 1. Log in to Hugging Face
 
+Create a token with **Write** permissions in your [Hugging Face settings](https://huggingface.co/settings/tokens), then run this once on your computer:
+
 ```bash
 uv pip install --upgrade huggingface_hub
-hf auth login
+
+# Linux only: let Git remember your login (macOS and Windows usually do already)
+git config --global credential.helper store
+
+# Log in, for the Hugging Face tools and for Git
+hf auth login --token <your_token> --add-to-git-credential
 ```
 
-Use a token with **Write** permissions.
+If you log in from the browser instead, Git isn't connected: `git push` won't work, but you can run `publish` again to send your changes. On Linux, `store` keeps the token unencrypted in a file that only your user can read.
 
 ### 2. Publish
 
-If you used `--publish` when creating the app, it's already a Hugging Face Space with a Git remote. Just push:
+Start with a private Space, which only you can see:
+
+```bash
+reachy-mini-app-assistant publish /path/to/my_app --private
+```
+
+This creates a Space named after your app's folder, sets up Git in that folder if needed, commits your files and pushes them.
+
+If you used `--publish` when creating the app, this is already done.
+
+### 3. Save your changes
+
+Run this in your app's folder each time you reach a version you want to keep:
 
 ```bash
 git add . && git commit -m "my changes" && git push
 ```
 
-If you created without `--publish`, you can publish later:
+If you ran `git init` yourself, your branch may be called `master`, and `git push` then refuses to push. Rename it once with `git branch -m main`.
 
-```bash
-reachy-mini-app-assistant publish /path/to/my_app
-```
+### 4. Make it public
 
-### 3. Discoverability
+When your app is ready to share, change its visibility to public in the **Settings** of its Space on Hugging Face.
+
+From then on, **push only versions that work**: people who install or update your app get the latest version you pushed to the Space, even if it is unfinished. Commit work in progress without pushing it, or use GitHub as described below.
+
+### 5. Optional: develop on GitHub
+
+Once people use your app, you can keep unfinished work apart from the version they install. Put your code on GitHub, work in another branch, and merge it into `main` when it works. A GitHub Action then copies `main` to your Space: follow [Managing Spaces with GitHub Actions](https://huggingface.co/docs/hub/spaces-github-actions), and set `space_sdk: static`.
+
+From then on, push to GitHub only: the action replaces the content of your Space.
+
+### 6. Discoverability
 
 For your app to appear in the Reachy Mini app store, its `README.md` must contain the `reachy_mini_python_app` tag in the YAML frontmatter:
 
@@ -280,6 +306,10 @@ tags:
 ```
 
 The assistant adds this automatically. If you create the README manually, don't forget it.
+
+Your Space must also be public. Owners then find your app in the mobile app's store, under **On Reachy**, and in **Discover Apps** in Reachy Mini Control.
+
+You don't need `publish --official` for this. That option asks Pollen to add your app to its short list of official apps.
 
 ---
 

@@ -664,7 +664,7 @@ with ReachyMini() as mini:
 Use the app assistant CLI:
 
 ```bash
-reachy-mini-app-assistant create my_app_name /path/to/destination --publish
+reachy-mini-app-assistant create my_app_name /path/to/destination
 ```
 
 See the full guide: [Building & Publishing Apps](./SDK/apps.md) — covers app structure, testing, publishing, debugging, and deployment.
