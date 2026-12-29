@@ -38,6 +38,15 @@ mjpython -m reachy_mini.daemon.app.main --sim
 
 > **⚠️ macOS Users:** `uv` may have compatibility issues with MuJoCo on macOS. If you encounter installation or runtime problems, it's recommended to use `pip` directly instead of `uv` for MuJoCo-related packages.
 
+### 🐧 Linux Users (Wayland)
+On Wayland, the default session on Ubuntu, the simulation can crash at startup with a segmentation fault or `double free or corruption`. If it does, make its window use X11 instead:
+
+```bash
+PYGLFW_LIBRARY_VARIANT=x11 reachy-mini-daemon --sim
+```
+
+To check which session you use, run `echo $XDG_SESSION_TYPE`.
+
 ## 3. Reachy Mini Control and Apps
 
 You can use **Reachy Mini Control** to interact with the simulated robot. Simply open the app and connect to the local simulation.
