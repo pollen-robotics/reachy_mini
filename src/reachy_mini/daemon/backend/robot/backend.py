@@ -318,12 +318,7 @@ class RobotBackend(Backend):
                 time.time() - self.last_hardware_error_check_time
                 > self.hardware_error_check_period
             ):
-                hardware_errors = self.read_hardware_errors()
-                if hardware_errors:
-                    for motor_name, errors in hardware_errors.items():
-                        self.logger.error(
-                            f"Motor '{motor_name}' hardware errors: {errors}"
-                        )
+                self._check_motor_health()
                 self.last_hardware_error_check_time = time.time()
 
     def close(self) -> None:
@@ -708,6 +703,13 @@ class RobotBackend(Backend):
             return MotorControlMode.GravityCompensation
         else:
             raise ValueError(f"Unknown motor control mode: {mode}")
+
+    def _check_motor_health(self) -> None:
+        """Log what is wrong with the motors and put it in the status."""
+        hardware_errors = self.read_hardware_errors()
+        for motor_name, errors in hardware_errors.items():
+            self.logger.error(f"Motor '{motor_name}' hardware errors: {errors}")
+        self._status.hardware_errors = hardware_errors
 
     def read_hardware_errors(self) -> dict[str, list[str]]:
         """Read hardware errors from the motor controller."""

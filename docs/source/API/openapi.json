@@ -4626,6 +4626,17 @@
               }
             ],
             "title": "Error"
+          },
+          "hardware_errors": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Hardware Errors",
+            "default": {}
           }
         },
         "type": "object",
