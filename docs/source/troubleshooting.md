@@ -722,7 +722,7 @@ pip install -U reachy-mini
 <details>
 <summary><strong>Is there a Simulation mode?</strong></summary>
 
-Yes, via MuJoCo. It is still a work in progress, but you can run code with the `--sim` flag or `ReachyMini(media_backend="no_media")` if just testing logic without physics.
+Yes. Start the daemon with `reachy-mini-daemon --sim` for the 3D simulation (MuJoCo), or with `--mockup-sim` for a light one without MuJoCo or window. The [simulation guide](platforms/simulation/get_started.md) compares the modes.
 
 </details>
 
