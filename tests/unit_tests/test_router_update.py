@@ -53,20 +53,27 @@ def test_available(monkeypatch, router_app):
     }
 
 
-def test_available_connection_error(monkeypatch, router_app):
-    """available degrades to 'unknown' when the PyPI check can't connect."""
+@pytest.mark.parametrize(
+    ("lookup", "error"),
+    [
+        ("is_update_available", ConnectionError),
+        ("is_update_available", requests.ConnectionError),
+        ("is_update_available", requests.ReadTimeout),
+        ("get_pypi_version", requests.HTTPError),
+    ],
+)
+def test_available_request_error(monkeypatch, router_app, lookup, error):
+    """Keep the installed version when either PyPI lookup fails."""
     monkeypatch.setattr(update, "get_local_version", lambda pkg: "1.0.0")
-
-    def _boom(pkg, pre):
-        raise requests.exceptions.ConnectionError
-
-    monkeypatch.setattr(update, "is_update_available", _boom)
+    monkeypatch.setattr(update, "is_update_available", lambda pkg, pre: True)
+    monkeypatch.setattr(update, lookup, MagicMock(side_effect=error))
     client = router_app(update.router)
 
     resp = client.get("/update/available")
 
     assert resp.status_code == 200
     entry = resp.json()["update"]["reachy_mini"]
+    assert entry["current_version"] == "1.0.0"
     assert entry["is_available"] is False
     assert entry["available_version"] == "unknown"
 

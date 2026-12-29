@@ -58,7 +58,7 @@ def available(pre_release: bool = False) -> dict[str, dict[str, dict[str, bool |
     try:
         is_available = is_update_available("reachy_mini", pre_release)
         available = str(get_pypi_version("reachy_mini", pre_release))
-    except (ConnectionError, requests.exceptions.ConnectionError):
+    except (ConnectionError, requests.RequestException):
         is_available = False
         available = "unknown"
 
