@@ -92,9 +92,6 @@ def _fork(
     console.print("Creating landing page (index.html, style.css)...")
     _create_landing_page(target_path, app_name, display_name)
 
-    console.print("Creating simplified static files...")
-    _create_static_files(target_path, app_name, display_name)
-
     console.print(f"Creating locked profile: profiles/{profile_name}/profile.md")
     _create_profile(console, target_path, profile_name)
 
@@ -388,27 +385,6 @@ def _create_landing_page(app_path: Path, app_name: str, display_name: str) -> No
     style_template = env.get_template("style.css.j2")
     (app_path / "style.css").write_text(
         style_template.render(context), encoding="utf-8"
-    )
-
-
-def _create_static_files(app_path: Path, app_name: str, display_name: str) -> None:
-    """Replace conversation app static files with simplified API-key-only version."""
-    template_dir = CONVERSATION_TEMPLATE_DIR / "static"
-    env = Environment(loader=FileSystemLoader(template_dir))
-
-    context = {"display_name": display_name}
-
-    static_dir = app_path / "src" / app_name / "static"
-
-    # Render and write simplified static files
-    (static_dir / "index.html").write_text(
-        env.get_template("index.html.j2").render(context), encoding="utf-8"
-    )
-    (static_dir / "main.js").write_text(
-        env.get_template("main.js.j2").render(context), encoding="utf-8"
-    )
-    (static_dir / "style.css").write_text(
-        env.get_template("style.css.j2").render(context), encoding="utf-8"
     )
 
 
