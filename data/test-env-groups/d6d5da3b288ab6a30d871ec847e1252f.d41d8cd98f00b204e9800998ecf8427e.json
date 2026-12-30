@@ -1,1 +1,1 @@
-{"id":"d6d5da3b288ab6a30d871ec847e1252f.d41d8cd98f00b204e9800998ecf8427e","fullName":"tests.unit_tests.test_media_upload_api#test_missing_extension_is_rejected","name":"test_missing_extension_is_rejected","status":"passed","testResultsByEnv":{"default":"b8797e6578b944542acf377440611165"}}
+{"id":"d6d5da3b288ab6a30d871ec847e1252f.d41d8cd98f00b204e9800998ecf8427e","fullName":"tests.unit_tests.test_media_upload_api#test_missing_extension_is_rejected","name":"test_missing_extension_is_rejected","status":"passed","testResultsByEnv":{"default":"093c4bb00ea04f4bfc3a8636e8dee324"}}
