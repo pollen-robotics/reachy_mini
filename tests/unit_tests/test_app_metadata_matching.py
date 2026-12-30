@@ -16,6 +16,45 @@ def _write_metadata(parent: Path, name: str, data: dict) -> None:
     (metadata_dir / f"{name}.json").write_text(json.dumps(data))
 
 
+@pytest.mark.parametrize(
+    "app_name",
+    ["", ".", "..", "../outside", "a/../../outside", r"..\\outside", "my..app"],
+)
+def test_app_metadata_path_rejects_unsafe_names(
+    monkeypatch, tmp_path, app_name
+) -> None:
+    """Reject names that could escape the metadata directory."""
+    monkeypatch.setattr(lcv, "_get_venv_parent_dir", lambda: tmp_path)
+
+    with pytest.raises(ValueError, match="Invalid app name"):
+        lcv._get_app_metadata_path(app_name)
+
+
+def test_app_metadata_path_rejects_symlink_outside_metadata_dir(
+    monkeypatch, tmp_path
+) -> None:
+    """Reject a metadata filename that resolves through an outside symlink."""
+    monkeypatch.setattr(lcv, "_get_venv_parent_dir", lambda: tmp_path)
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}")
+    metadata_dir = tmp_path / ".app_metadata"
+    metadata_dir.mkdir()
+    (metadata_dir / "safe-app.json").symlink_to(outside)
+
+    with pytest.raises(ValueError, match="Invalid app name"):
+        lcv._get_app_metadata_path("safe-app")
+
+
+def test_app_metadata_path_stays_in_metadata_dir(monkeypatch, tmp_path) -> None:
+    """Keep normal app metadata filenames inside the metadata directory."""
+    monkeypatch.setattr(lcv, "_get_venv_parent_dir", lambda: tmp_path)
+
+    assert (
+        lcv._get_app_metadata_path("owner-app_1.2").parent
+        == (tmp_path / ".app_metadata").resolve()
+    )
+
+
 def test_find_metadata_by_id_when_siblings_is_null(monkeypatch, tmp_path) -> None:
     # Metadata saved from a catalog entry without a file list must still match
     # on extra.id; a null siblings value must not abort the scan of that file.

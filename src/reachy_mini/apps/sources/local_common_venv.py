@@ -348,10 +348,26 @@ async def list_available_apps(
 
 def _get_app_metadata_path(app_name: str) -> Path:
     """Get the path to the metadata file for an app."""
+    # App names can come from an install request. Keep them to a single safe
+    # filename so metadata cannot be written outside .app_metadata.
+    if (
+        not app_name
+        or app_name in {".", ".."}
+        or ".." in app_name
+        or "/" in app_name
+        or "\\" in app_name
+        or "\0" in app_name
+    ):
+        raise ValueError(f"Invalid app name for metadata: {app_name!r}")
+
     parent_dir = _get_venv_parent_dir()
     metadata_dir = parent_dir / ".app_metadata"
     metadata_dir.mkdir(exist_ok=True)
-    return metadata_dir / f"{app_name}.json"
+    metadata_dir = metadata_dir.resolve()
+    metadata_path = (metadata_dir / f"{app_name}.json").resolve()
+    if not metadata_path.is_relative_to(metadata_dir):
+        raise ValueError(f"Invalid app name for metadata: {app_name!r}")
+    return metadata_path
 
 
 def _save_app_metadata(app_name: str, metadata: dict) -> None:  # type: ignore
