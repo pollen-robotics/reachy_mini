@@ -118,6 +118,13 @@ PIPELINE_RESTART_WINDOW_S = 60.0
 # completes with mfvideosrc (Windows), which takes well under a second.
 PIPELINE_START_TIMEOUT_S = 5
 
+# How long a started pipeline waits for the camera's first frame before
+# dropping video. webrtcsink only registers its producer once every input
+# stream has delivered a buffer, so a camera that is detected but never
+# delivers a frame (a loose ribbon: libcamera's "Camera frontend has timed
+# out!") would otherwise block every WebRTC session, audio included.
+CAMERA_FIRST_FRAME_TIMEOUT_S = 5
+
 # imx708 mode libcamera picks on its own for 720p: the 3072x1728 center of
 # the sensor, 2x2 binned. Pinned with the specs' default crop.
 IMX708_720P_MODE = "sensor/config,width=1536,height=864,depth=10"
@@ -436,6 +443,14 @@ class GstMediaServer:
         self._pipeline_lock = RLock()
         self._pipeline_restart_source_id: Optional[int] = None
         self._pipeline_restart_times: list[float] = []
+        # Set from the streaming thread on the camera's first buffer, cleared
+        # on every pipeline build. See `_check_camera_first_frame`.
+        self._camera_frame_seen = False
+        self._camera_watchdog_source_id: Optional[int] = None
+        # Whether video was dropped because the camera delivered no frame.
+        # Sticky until the daemon restarts: retrying would hold off every
+        # session for another CAMERA_FIRST_FRAME_TIMEOUT_S on each start.
+        self.camera_failed = False
 
         if enable_turn is None:
             # Deferred like the speaker-EQ lookup in audio_utils, so this
@@ -462,6 +477,7 @@ class GstMediaServer:
     def _build_pipeline(self) -> None:
         """Build (or rebuild) the GStreamer pipeline from scratch."""
         self._camera_frame_timestamps.clear()
+        self._camera_frame_seen = False
         self._pipeline_sender = Gst.Pipeline.new("reachymini_webrtc_sender")
         self._bus_sender = self._pipeline_sender.get_bus()
         self._bus_sender.add_watch(
@@ -998,7 +1014,14 @@ class GstMediaServer:
 
         # --- No camera ---
         if cam_path == "":
-            self._logger.warning("No camera detected. Video pipeline not configured.")
+            if self.camera_failed:
+                self._logger.warning(
+                    "Camera sent no frame. Video pipeline not configured."
+                )
+            else:
+                self._logger.warning(
+                    "No camera detected. Video pipeline not configured."
+                )
             return
 
         # --- Build the camera source chain (ends with raw video) ---
@@ -1062,6 +1085,9 @@ class GstMediaServer:
         tee = Gst.ElementFactory.make("tee")
         pipeline.add(tee)
         last_source.link(tee)
+        tee.get_static_pad("sink").add_probe(
+            Gst.PadProbeType.BUFFER, self._on_first_camera_buffer, None
+        )
 
         # IPC branch: share camera with local applications
         self._build_ipc_branch(tee, pipeline, is_rpi=is_rpi)
@@ -1755,8 +1781,50 @@ class GstMediaServer:
                 self._pipeline_needs_rebuild = True
                 return False
             self._pipeline_running = True
+            if self._cam_path != "" and self._camera_watchdog_source_id is None:
+                self._camera_watchdog_source_id = GLib.timeout_add_seconds(
+                    CAMERA_FIRST_FRAME_TIMEOUT_S, self._check_camera_first_frame
+                )
         GLib.timeout_add_seconds(5, self._dump_latency)
         return True
+
+    def _on_first_camera_buffer(
+        self, pad: Gst.Pad, info: Gst.PadProbeInfo, _: None
+    ) -> Gst.PadProbeReturn:
+        self._camera_frame_seen = True
+        return Gst.PadProbeReturn.REMOVE
+
+    def _check_camera_first_frame(self) -> bool:
+        """Rebuild the pipeline without video if the camera sent no frame.
+
+        Runs on the GLib main loop, CAMERA_FIRST_FRAME_TIMEOUT_S after a
+        start. Without video, webrtcsink registers its producer on audio
+        alone, so clients still connect (and can see the camera is out)
+        instead of waiting for a session that never starts.
+        """
+        # Don't block the main loop behind a `stop()` / `start()` on another
+        # thread: a `stop()` cancels this check, a `start()` re-arms it.
+        if not self._pipeline_lock.acquire(blocking=False):
+            return True  # check again in CAMERA_FIRST_FRAME_TIMEOUT_S
+        try:
+            self._camera_watchdog_source_id = None
+            if self._camera_frame_seen or not self._pipeline_running:
+                return False
+            self._logger.error(
+                f"The camera sent no frame within {CAMERA_FIRST_FRAME_TIMEOUT_S}s "
+                "of starting (is its ribbon cable seated?). Continuing without "
+                "video so that WebRTC clients can still connect."
+            )
+            self.camera_failed = True
+            self._cam_path = ""
+            self.stop()
+            if not self.start():
+                self._logger.error("Media pipeline failed to restart without video")
+        except Exception:
+            self._logger.exception("Restarting the media pipeline without video failed")
+        finally:
+            self._pipeline_lock.release()
+        return False
 
     def stop(self) -> None:
         """Stop the pipeline and release all hardware (camera, audio)."""
@@ -1766,11 +1834,13 @@ class GstMediaServer:
             for source_id in (
                 self._mic_reopen_source_id,
                 self._pipeline_restart_source_id,
+                self._camera_watchdog_source_id,
             ):
                 if source_id is not None:
                     GLib.source_remove(source_id)
             self._mic_reopen_source_id = None
             self._pipeline_restart_source_id = None
+            self._camera_watchdog_source_id = None
             self._pipeline_sender.set_state(Gst.State.NULL)
             self._pipeline_needs_rebuild = True
 

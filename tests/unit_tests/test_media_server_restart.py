@@ -17,6 +17,7 @@ import pytest
 
 from reachy_mini.media import media_server as ms
 from reachy_mini.media.media_server import (
+    CAMERA_FIRST_FRAME_TIMEOUT_S,
     PIPELINE_RESTART_DELAY_S,
     PIPELINE_RESTART_LIMIT,
     PIPELINE_RESTART_WINDOW_S,
@@ -34,6 +35,8 @@ def _make_server(running: bool = True) -> GstMediaServer:
     server._pipeline_lock = RLock()
     server._pipeline_restart_times = []
     server._pipeline_sender = MagicMock()
+    server._cam_path = ""
+    server._camera_watchdog_source_id = None
     # Stubs for `__del__` -> `close()`.
     server._loop = MagicMock()
     server._bus_sender = MagicMock()
@@ -290,3 +293,103 @@ def test_start_succeeds_once_an_async_start_completes(
 
     assert server.start() is True
     assert server.is_running is True
+
+
+def _with_camera(server: GstMediaServer) -> GstMediaServer:
+    server._cam_path = "imx708"
+    server._camera_frame_seen = False
+    server.camera_failed = False
+    server._pipeline_needs_rebuild = False
+    server._pipeline_sender.set_state.return_value = ms.Gst.StateChangeReturn.SUCCESS
+    return server
+
+
+def _watchdogs(timers: Dict[str, List[Any]], server: GstMediaServer) -> List[Any]:
+    return [
+        entry
+        for entry in timers["added"]
+        if getattr(entry[2], "__func__", None)
+        is GstMediaServer._check_camera_first_frame
+    ]
+
+
+def test_start_arms_the_first_frame_watchdog_only_with_a_camera(
+    timers: Dict[str, List[Any]],
+) -> None:
+    server = _with_camera(_make_server(running=False))
+    assert server.start() is True
+    (watchdog,) = _watchdogs(timers, server)
+    assert watchdog[1] == CAMERA_FIRST_FRAME_TIMEOUT_S
+
+    audio_only = _make_server(running=False)
+    audio_only._pipeline_needs_rebuild = False
+    audio_only._pipeline_sender.set_state.return_value = (
+        ms.Gst.StateChangeReturn.SUCCESS
+    )
+    timers["added"].clear()
+    assert audio_only.start() is True
+    assert _watchdogs(timers, audio_only) == []
+
+
+def test_a_camera_that_sent_a_frame_is_kept(
+    monkeypatch: pytest.MonkeyPatch, timers: Dict[str, List[Any]]
+) -> None:
+    server = _with_camera(_make_server())
+    monkeypatch.setattr(server, "stop", lambda: pytest.fail("stopped"))
+    server._camera_frame_seen = True
+
+    assert server._check_camera_first_frame() is False
+    assert server._cam_path == "imx708"
+    assert server.camera_failed is False
+
+
+def test_a_silent_camera_is_dropped_and_media_restarts_audio_only(
+    monkeypatch: pytest.MonkeyPatch, timers: Dict[str, List[Any]]
+) -> None:
+    """A camera that never sends a frame must not block WebRTC sessions."""
+    server = _with_camera(_make_server())
+    calls: List[str] = []
+    monkeypatch.setattr(server, "stop", lambda: calls.append("stop"))
+    monkeypatch.setattr(
+        server, "start", lambda: calls.append(f"start:{server._cam_path!r}") or True
+    )
+
+    assert server._check_camera_first_frame() is False
+
+    assert calls == ["stop", "start:''"]
+    assert server.camera_failed is True
+
+
+def test_first_frame_check_yields_to_a_stop_running_elsewhere(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _with_camera(_make_server())
+    monkeypatch.setattr(server, "stop", lambda: pytest.fail("stopped"))
+    holding, release = Event(), Event()
+
+    def hold() -> None:
+        with server._pipeline_lock:
+            holding.set()
+            release.wait(5)
+
+    t = Thread(target=hold)
+    t.start()
+    holding.wait(5)
+    try:
+        assert server._check_camera_first_frame() is True  # retried later
+    finally:
+        release.set()
+        t.join()
+
+
+def test_stop_cancels_the_first_frame_watchdog(
+    timers: Dict[str, List[Any]],
+) -> None:
+    server = _with_camera(_make_server(running=False))
+    server.start()
+    pending = server._camera_watchdog_source_id
+
+    server.stop()
+
+    assert pending in timers["removed"]
+    assert server._camera_watchdog_source_id is None
