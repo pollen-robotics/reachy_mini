@@ -38,6 +38,35 @@ mjpython -m reachy_mini.daemon.app.main --sim
 
 > **⚠️ macOS Users:** `uv` may have compatibility issues with MuJoCo on macOS. If you encounter installation or runtime problems, it's recommended to use `pip` directly instead of `uv` for MuJoCo-related packages.
 
+### Running several simulated robots
+
+For lightweight multi-robot tests, start one mockup daemon per terminal with
+distinct HTTP ports and robot names. This mode does not require MuJoCo.
+
+```bash
+reachy-mini-daemon --mockup-sim --headless --no-media --fastapi-host 127.0.0.1 --robot-name sim-1 --fastapi-port 8000
+```
+
+In a second terminal:
+
+```bash
+reachy-mini-daemon --mockup-sim --headless --no-media --fastapi-host 127.0.0.1 --robot-name sim-2 --fastapi-port 8001
+```
+
+Check each daemon's `robot_name` in its status response.
+
+```bash
+curl http://127.0.0.1:8000/api/daemon/status
+curl http://127.0.0.1:8001/api/daemon/status
+```
+
+Pass the desired port explicitly when connecting from Python, for example
+`ReachyMini(host="127.0.0.1", port=8001, connection_mode="network", media_backend="no_media")`.
+Apps that use the default `ReachyMini()` connection still target port 8000;
+check their connection configuration before launching them from another daemon.
+Daemons using the same app environment also share installed apps. Use separate
+virtual environments if you need independent app installations.
+
 ## 3. Reachy Mini Control and Apps
 
 You can use **Reachy Mini Control** to interact with the simulated robot. Simply open the app and connect to the local simulation.
