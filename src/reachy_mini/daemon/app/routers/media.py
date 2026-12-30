@@ -80,6 +80,7 @@ class EnableTrackingRequest(BaseModel):
     """Request body for enabling daemon-side head tracking."""
 
     weight: float = Field(default=1.0, ge=0.0, le=1.0)
+    follow_with_body: bool | None = None
 
 
 @router.post("/play_sound")
@@ -190,7 +191,8 @@ async def enable_tracking(
         raise HTTPException(status_code=503, detail="Backend not running")
 
     weight = body.weight if body is not None else 1.0
-    enabled = backend.enable_head_tracking(weight=weight)
+    follow = body.follow_with_body if body is not None else None
+    enabled = backend.enable_head_tracking(weight=weight, follow_with_body=follow)
     return {"status": "ok" if enabled else "unavailable", "enabled": enabled}
 
 
