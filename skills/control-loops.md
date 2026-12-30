@@ -14,7 +14,9 @@ If the app only needs choreographed, predetermined motions, use `goto_target()` 
 
 ## The Core Rule
 
-**One control loop, one place calling `set_target()`, running at fixed frequency (~100Hz).**
+**One control loop, one place calling `set_target()`, running at a fixed 50 Hz.**
+
+50 Hz is the rate at which the daemon sends positions to the motors, on Lite, on Wireless and in simulation. Between two of its ticks, it only keeps the last target it received: a faster loop costs CPU without making the motion smoother.
 
 ```python
 import time
@@ -29,7 +31,7 @@ with ReachyMini() as mini:
         mini.set_target(head=pose, antennas=antennas)
 
         # Maintain frequency
-        time.sleep(0.01)  # ~100Hz
+        time.sleep(0.02)  # ~50 Hz
 ```
 
 ## Why This Matters
@@ -96,8 +98,8 @@ class MyController:
             # Send to robot
             mini.set_target(head=pose)
 
-            # ~100Hz
-            time.sleep(0.01)
+            # ~50 Hz
+            time.sleep(0.02)
 
     def update_target(self, yaw: float, pitch: float):
         """Called from other threads/callbacks to update targets."""
@@ -141,7 +143,6 @@ pose = create_head_pose(yaw=target_yaw, pitch=target_pitch + breathing, degrees=
 
 | Frequency | Use case |
 |-----------|----------|
-| 100 Hz | Real-time tracking, games |
-| 50 Hz | Most interactive apps |
+| **50 Hz** | **Default, including tracking and games** |
 | 30 Hz | Minimum for smooth motion |
 | < 30 Hz | Might look jerky |

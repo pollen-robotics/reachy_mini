@@ -114,7 +114,7 @@ with ReachyMini() as mini:
 | Method | Use when |
 |--------|----------|
 | `goto_target()` | **Default** - smooth interpolation for gestures that last at least 0.5s each |
-| `set_target()` | Real-time control loops (e.g. tracking) at 10Hz+ |
+| `set_target()` | Targets that change 10 times per second or more (e.g. tracking), sent from one loop at 50 Hz |
 
 ### Basic Example
 
