@@ -30,7 +30,10 @@ Ask the user how they want to test:
 | **Physical robot** | Start daemon: `reachy-mini-daemon` | Turn on robot (daemon runs automatically) |
 
 **Important:**
-- Make sure no other daemon is already running
+- Make sure no other daemon is using the same port
+- For multiple simulations, give each daemon a distinct `--fastapi-port` and
+  `--robot-name`. See the [simulation guide](../docs/source/platforms/simulation/get_started.md#running-several-simulated-robots)
+  for commands and app connection limitations.
 - For Wireless, the daemon starts automatically on boot - just power on and wait for WiFi
 
 Wait for user to confirm they're ready.
