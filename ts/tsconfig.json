@@ -33,6 +33,6 @@
     "outDir": "./dist",
     "rootDir": "."
   },
-  "include": ["reachy-mini-sdk.ts", "lib/**/*.ts", "animation/**/*.ts"],
+  "include": ["reachy-mini-sdk.ts", "lib/**/*.ts", "animation/**/*.ts", "robot/**/*.ts", "vite-plugin/**/*.ts"],
   "exclude": ["dist", "node_modules", "host"]
 }

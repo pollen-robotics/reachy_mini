@@ -1,21 +1,35 @@
 """Persisted daemon config for the startup app.
 
-The startup app (launched on the robot's first wake-up) is stored in a small
-JSON file in the user's config dir, so the choice survives reboots and app
-updates, stays per-user (not shared across OS accounts on one machine), and can
-be set over the REST API instead of only via a CLI flag.
+The startup app and its triggers (what launches it: the daemon starting, an
+antenna touch) are stored in a small JSON file in the user's config dir, so the
+choice survives reboots and app updates, stays per-user (not shared across OS
+accounts on one machine), and can be set over the REST API instead of only via
+a CLI flag.
 """
 
 import json
 import logging
 import threading
+from collections.abc import Iterable
 from pathlib import Path
+from typing import Literal, get_args
 
 import platformdirs
 
 logger = logging.getLogger(__name__)
 
 _KEY = "startup_app"
+_TRIGGERS_KEY = "startup_app_triggers"
+# What starts the startup app: "boot" right after the daemon starts, robot
+# asleep or not; "antenna" a touch on an idle robot's antenna, which wakes it;
+# "wake_word" is kept for the wake word, and does nothing until it lands.
+StartupTrigger = Literal["boot", "antenna", "wake_word"]
+STARTUP_TRIGGERS: tuple[StartupTrigger, ...] = get_args(StartupTrigger)
+# Triggers never chosen: a client that sends none (the desktop app's "launch on
+# startup", any startup app set before triggers existed) means at startup.
+_DEFAULT_TRIGGERS: tuple[StartupTrigger, ...] = ("boot", "antenna")
+# The conversation app by default: an antenna touch only, never at boot.
+_CONVERSATION_DEFAULT_TRIGGERS: tuple[StartupTrigger, ...] = ("antenna",)
 _EQ_KEY = "speaker_eq_gains"
 _TURN_KEY = "turn_enabled"
 _FIRST_WAKE_UP_KEY = "first_wake_up_completed"
@@ -26,6 +40,8 @@ _LAST_BOOTED_VERSION_KEY = "last_booted_version"
 _WEBRTC_LATENCY_MAX_MS = 10_000
 # Serialises _update(), called from the event loop and from worker threads.
 _update_lock = threading.Lock()
+# Stored as null: a value turned off, unlike a key never set.
+_OFF = object()
 # equalizer-10bands accepts per-band gains in [-24, +12] dB.
 _EQ_GAIN_MIN, _EQ_GAIN_MAX = -24.0, 12.0
 
@@ -154,7 +170,7 @@ def get_webrtc_latency_ms() -> int | None:
 
 
 def _update(key: str, value: object | None) -> None:
-    """Read-modify-write a single config key; `None` clears it.
+    """Read-modify-write a single config key; `None` clears it, `_OFF` stores null.
 
     Other keys are preserved. May raise OSError on a write error; callers
     that must never raise (e.g. the daemon command loop) wrap it themselves.
@@ -164,7 +180,7 @@ def _update(key: str, value: object | None) -> None:
         if value is None:
             config.pop(key, None)
         else:
-            config[key] = value
+            config[key] = None if value is _OFF else value
 
         path = _config_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -204,8 +220,66 @@ def set_telemetry_enabled(enabled: bool) -> None:
 
 
 def set_startup_app(name: str | None) -> None:
-    """Persist the startup app name; a falsy name clears it."""
-    _update(_KEY, name if name else None)
+    """Persist the startup app name; a falsy name turns it off.
+
+    Off is stored (as ``null``), so :func:`default_startup_app` keeps it off.
+    Turning it off also clears its triggers.
+    """
+    if name:
+        _update(_KEY, name)
+        return
+    _update(_KEY, _OFF)
+    _update(_TRIGGERS_KEY, None)
+
+
+def forget_startup_app() -> None:
+    """Forget the startup app and its triggers, as if none was ever chosen.
+
+    For when its app is removed: a later install of the conversation app makes
+    it the default again. May raise OSError.
+    """
+    _update(_KEY, None)
+    forget_startup_app_triggers()
+
+
+def forget_startup_app_triggers() -> None:
+    """Go back to the default triggers. May raise OSError."""
+    _update(_TRIGGERS_KEY, None)
+
+
+def default_startup_app(name: str) -> bool:
+    """Make ``name`` the startup app unless one was ever chosen, off included.
+
+    On an antenna touch only. Returns whether it did. May raise OSError.
+    """
+    if _KEY in _read():
+        return False
+    _update(_KEY, name)
+    _update(_TRIGGERS_KEY, list(_CONVERSATION_DEFAULT_TRIGGERS))
+    return True
+
+
+def get_startup_app_triggers() -> list[StartupTrigger]:
+    """Return what starts the startup app, boot and antenna if unset or malformed."""
+    config = _read()
+    if _TRIGGERS_KEY not in config:
+        return list(_DEFAULT_TRIGGERS)
+    value = config[_TRIGGERS_KEY]
+    if isinstance(value, list) and all(t in STARTUP_TRIGGERS for t in value):
+        return [t for t in STARTUP_TRIGGERS if t in value]
+    logger.warning(
+        "Ignoring invalid '%s' in daemon config (need a list of %s); "
+        "using the default.",
+        _TRIGGERS_KEY,
+        ", ".join(STARTUP_TRIGGERS),
+    )
+    return list(_DEFAULT_TRIGGERS)
+
+
+def set_startup_app_triggers(triggers: Iterable[StartupTrigger]) -> None:
+    """Persist what starts the startup app. May raise OSError."""
+    chosen = set(triggers)
+    _update(_TRIGGERS_KEY, [t for t in STARTUP_TRIGGERS if t in chosen])
 
 
 def get_last_booted_version() -> str | None:

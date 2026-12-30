@@ -15,6 +15,7 @@ from threading import Event, Thread
 from typing import TYPE_CHECKING, Any, Optional
 
 from reachy_mini.apps.sources import hf_auth
+from reachy_mini.daemon.app_media import LocalMedia, MediaUnavailable, SpeechOffsets
 from reachy_mini.daemon.commands import CommandServer
 from reachy_mini.daemon.robot_app_lock import RobotAppLock
 from reachy_mini.daemon.ws_server import WSServer
@@ -27,6 +28,7 @@ from reachy_mini.utils.daemon import (
     get_ip_address,
 )
 
+from .app_link import AppLinkServer
 from .backend.mockup_sim import MockupSimBackend
 from .backend.mujoco import MujocoBackend
 from .backend.robot import RobotBackend
@@ -118,6 +120,9 @@ class Daemon:
         # the two managed app entry points.
         # See reachy_mini/daemon/robot_app_lock.py.
         self.robot_app_lock = RobotAppLock()
+        # Loopback link robot-side JS app code drives the robot through.
+        # Started lazily by the app manager on the first JS app launch.
+        self.app_link = AppLinkServer(lambda: self.commands, media=self._app_media)
 
         self._media_server: Optional["GstMediaServer"] = (
             None  # GstMediaServer when media is enabled
@@ -172,6 +177,17 @@ class Daemon:
         self._media_released = True
         self._status.media_released = True
         self.logger.info("Media hardware released.")
+
+    def _app_media(
+        self, on_speech_offsets: Callable[[SpeechOffsets], None]
+    ) -> LocalMedia:
+        """Open the robot's media for a robot module, as a Python app would."""
+        server = self._media_server
+        if server is None:
+            raise MediaUnavailable("the daemon runs without media")
+        return LocalMedia(
+            server.camera_specs, server.camera_resolution, on_speech_offsets
+        )
 
     def _on_media_gave_up(self) -> None:
         """Stop the relay: it would loop on the stopped pipeline's signalling server.
@@ -262,8 +278,12 @@ class Daemon:
         )
         self._jsonrpc_relay = relay
 
-        def handler(raw: str, reply: Callable[[dict[str, Any]], None]) -> None:
-            coro = relay.handle(raw, reply)
+        def handler(
+            raw: str,
+            reply: Callable[[dict[str, Any]], None],
+            peer_id: Optional[str] = None,
+        ) -> None:
+            coro = relay.handle(raw, reply, peer_id)
             try:
                 asyncio.run_coroutine_threadsafe(coro, loop)
                 return
@@ -288,6 +308,15 @@ class Daemon:
                 )
 
         commands.set_jsonrpc_handler(handler)
+
+        def peer_closed(peer_id: str) -> None:
+            # Called on the media thread: hop onto the relay loop.
+            try:
+                loop.call_soon_threadsafe(relay.peer_closed, peer_id)
+            except RuntimeError:
+                pass  # the loop is closed (shutdown)
+
+        commands.add_peer_disconnect_listener(peer_closed)
         self.logger.info("JSON-RPC app relay wired to the DataChannel")
 
     async def _start_central_signaling_relay(self) -> None:

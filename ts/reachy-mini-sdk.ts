@@ -63,6 +63,12 @@
  */
 
 export { ReachyMini } from './lib/reachy-mini.js';
+export { startRobotApp } from './lib/robot-app-client.js';
+export type {
+    RobotAppHandle,
+    RobotAppSnapshot,
+    StartRobotAppOptions,
+} from './lib/robot-app-client.js';
 export { degToRad, radToDeg, rpyToMatrix, matrixToRpy } from './lib/math.js';
 /** Fleet-watching SSE listener (roles=["listener"], no peer slot).
  *  For pickers/scan screens that must NOT claim the token's 1:1
@@ -79,6 +85,8 @@ export type {
  *  package.json. Also reachable as `ReachyMini.version` / a live
  *  instance's `.sdkVersion`. */
 export { SDK_VERSION } from './lib/version.js';
+export { LAN_CONFIG_PATH, readLanConfig } from './lib/local-link.js';
+export type { LanConfig } from './lib/local-link.js';
 /** Leveled console logging. Default level `info` (lifecycle only);
  *  `setLogLevel('debug')` — or `localStorage.setItem('reachy-log',
  *  'debug')` + reload — turns on per-message traffic. */

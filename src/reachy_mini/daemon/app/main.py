@@ -51,7 +51,6 @@ from reachy_mini.daemon.app.routers import (
 from reachy_mini.daemon.app.startup_app import (
     arm_startup_app_at_boot,
     ensure_startup_app_installed,
-    make_startup_app_launcher,
     update_conversation_app_after_daemon_update,
 )
 from reachy_mini.daemon.daemon import Daemon
@@ -212,28 +211,26 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
                 f"Dataset updater started (interval: {args.dataset_update_interval_hours}h)"
             )
 
+        # Installed pages open with no app running and no internet.
+        await app.state.app_manager.serve_js_pages()
+
         try:
             # Install the startup app (if missing) before waking the robot, so a
-            # long download/install doesn't leave it awake and idle. The wireless
-            # unit boots asleep (--no-wake-up-on-start), so the app is started by
-            # a one-shot hook on the first wake-up rather than here.
+            # long download/install doesn't leave it awake and idle. Its triggers
+            # apply after start(): "boot" starts it then (the wireless unit is
+            # still asleep, --no-wake-up-on-start), "antenna" arms the watcher.
             if args.wireless_version:
                 # Before the startup app: it may be the app being updated.
                 await update_conversation_app_after_daemon_update(
                     app.state.app_manager, __version__
                 )
 
-            on_wake_up_callback = None
             startup_app = startup_app_config.get_startup_app()
             startup_app_ready = False
             if args.autostart and startup_app:
-                if await ensure_startup_app_installed(
+                startup_app_ready = await ensure_startup_app_installed(
                     app.state.app_manager, startup_app
-                ):
-                    startup_app_ready = True
-                    on_wake_up_callback = make_startup_app_launcher(
-                        app.state.app_manager, startup_app
-                    )
+                )
 
             if args.autostart:
                 await app.state.daemon.start(
@@ -247,7 +244,6 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
                     check_collision=args.check_collision,
                     wake_up_on_start=args.wake_up_on_start,
                     hardware_config_filepath=args.hardware_config_filepath,
-                    on_wake_up_callback=on_wake_up_callback,
                 )
 
             if (
@@ -374,6 +370,9 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
         wireless_version=args.wireless_version,
         desktop_app_daemon=args.desktop_app_daemon,
         daemon=app.state.daemon,
+        # Installed JS apps' pages are reachable where the API is.
+        page_host=_resolve_bind_host(args),
+        daemon_port=args.fastapi_port,
     )
     # Give the daemon a handle back to the app manager so `Daemon.start` can
     # wire the JSON-RPC app relay (apps.* + conversation.* over the DataChannel).
@@ -443,7 +442,8 @@ def create_app(args: Args, health_check_event: asyncio.Event | None = None) -> F
     # requests and the Origin header on state-changing ones. Added before CORS
     # so CORS stays outermost and rejections for allowed origins carry its
     # headers; requests without an Origin (curl, SDK, native apps) pass through.
-    app.add_middleware(LocalNetworkGuardMiddleware)
+    # An installed JS app's page reaches the daemon through /ws/client only.
+    app.add_middleware(LocalNetworkGuardMiddleware, app_page_paths={"/ws/client"})
 
     # Restrict cross-origin access to local browser tooling and the native app
     # webviews (see CORS_ORIGIN_REGEX); everything else is same-origin or WebRTC.

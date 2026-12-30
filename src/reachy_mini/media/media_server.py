@@ -45,6 +45,7 @@ from reachy_mini.media.audio_base import (
 from reachy_mini.media.audio_control_utils import init_respeaker_usb
 from reachy_mini.media.audio_utils import has_reachymini_asoundrc
 from reachy_mini.media.camera_constants import (
+    CameraResolution,
     CameraSpecs,
     GenericWebcamSpecs,
     MujocoCameraSpecs,
@@ -967,6 +968,11 @@ class GstMediaServer:
     def resolution(self) -> tuple[int, int]:
         """Get the current camera resolution as a tuple (width, height)."""
         return (self._resolution.value[0], self._resolution.value[1])
+
+    @property
+    def camera_resolution(self) -> CameraResolution:
+        """Get the resolution the IPC endpoint serves (what readers must expect)."""
+        return self._resolution
 
     @property
     def framerate(self) -> int:

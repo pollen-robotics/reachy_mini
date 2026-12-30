@@ -1,0 +1,7 @@
+{
+  "manifest_version": 1,
+  "robot": {
+    "entry": "alive.js",
+    "lifetime": "session"
+  }
+}

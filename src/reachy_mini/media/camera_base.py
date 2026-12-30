@@ -60,6 +60,7 @@ class CameraBase(ABC):
         self._jpeg_pipeline: Gst.Pipeline = None
         self._jpeg_appsrc: GstApp.AppSrc = None
         self._jpeg_appsink: GstApp.AppSink = None
+        self._jpeg_encoder: Gst.Element = None
         self._jpeg_resolution: Optional[tuple[int, int]] = None
 
     @property
@@ -177,10 +178,21 @@ class CameraBase(ABC):
         frame = self.read()
         if frame is None:
             return None
+        return self.encode_jpeg(frame)
+
+    def encode_jpeg(
+        self, frame: npt.NDArray[np.uint8], quality: int = 85
+    ) -> Optional[bytes]:
+        """Encode a BGR frame (any size) as JPEG, or return ``None`` on timeout.
+
+        Uses GStreamer's ``jpegenc``, so it needs no OpenCV (the robot's
+        daemon has none). One frame at a time: not for video-rate capture.
+        """
         height, width = frame.shape[:2]
         if self._jpeg_pipeline is None or self._jpeg_resolution != (width, height):
             self._release_jpeg_encoder()
             self._build_jpeg_encoder(width, height)
+        self._jpeg_encoder.set_property("quality", quality)
         self._jpeg_pipeline.set_state(Gst.State.PLAYING)
         self._jpeg_appsrc.push_buffer(Gst.Buffer.new_wrapped(frame.tobytes()))
         # One-shot encode: unlike video-rate pulling, we must wait for the
@@ -212,14 +224,13 @@ class CameraBase(ABC):
                 f"video/x-raw,format=BGR,width={width},height={height},framerate=1/1"
             ),
         )
-        capsfilter.set_property(
-            "caps", Gst.Caps.from_string("video/x-raw,format=I420")
-        )
+        capsfilter.set_property("caps", Gst.Caps.from_string("video/x-raw,format=I420"))
         appsink.set_property("sync", False)
         pipeline.set_state(Gst.State.PAUSED)
         self._jpeg_pipeline = pipeline
         self._jpeg_appsrc = appsrc
         self._jpeg_appsink = appsink
+        self._jpeg_encoder = jpegenc
         self._jpeg_resolution = (width, height)
 
     def _release_jpeg_encoder(self) -> None:
@@ -229,6 +240,7 @@ class CameraBase(ABC):
             self._jpeg_pipeline = None
             self._jpeg_appsrc = None
             self._jpeg_appsink = None
+            self._jpeg_encoder = None
             self._jpeg_resolution = None
 
     @abstractmethod
