@@ -1066,6 +1066,13 @@ Contact **Pollen Robotics** team immediately. You can send us an email to sales@
 
 If a part is broken/malfunctioning, Pollen's after-sales team will determine if it is a hardware defect covered by warranty. Then, our manufacturer will provide repair or replacement parts. You can send us an email to sales@pollen-robotics.com with photos of the issue, receipt number or invoice number and your full name.
 
+**Head board fault (for example repeated Pi power-loss / under-voltage crashes, or no boot, after you have checked the connectors and the foot power cable):** file an RMA with our manufacturer, Seeed:
+
+1. Go to [aftersale.seeedstudio.com](https://aftersale.seeedstudio.com) and create a new RMA.
+2. Search for your robot using the ID found in the robot's foot.
+3. Mention that only the head board is needed.
+4. If Seeed asks for more details, share the link to your support thread.
+
 </details>
 
 
