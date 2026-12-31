@@ -46,7 +46,7 @@ logger = logging.getLogger(__name__)
 RECONNECT_FIRST_DELAY_S = 0.5
 RECONNECT_MAX_DELAY_S = 5.0
 
-# Given to tasks still waiting when the line dies. Never sent by the daemon.
+# Local error for failed sends and tasks still waiting when the line dies.
 CONNECTION_LOST_ERROR = "Lost connection with the server."
 
 
@@ -199,6 +199,12 @@ class WSClient(AbstractClient):
                 pass
             self._ws = None
 
+    def _require_command_socket(self) -> ws_sync.ClientConnection:
+        ws = self._ws
+        if ws is None or not self._is_alive or self._stop_event.is_set():
+            raise ConnectionError(CONNECTION_LOST_ERROR)
+        return ws
+
     def send_command(self, cmd: AnyCommand) -> None:
         """Send a typed command to the server.
 
@@ -209,14 +215,11 @@ class WSClient(AbstractClient):
             ConnectionError: If the connection with the server is lost.
 
         """
-        if not self._is_alive:
-            raise ConnectionError("Lost connection with the server.")
-
-        if self._ws is not None:
-            try:
-                self._ws.send(cmd.model_dump_json())
-            except websockets.exceptions.ConnectionClosed as e:
-                raise ConnectionError("Lost connection with the server.") from e
+        ws = self._require_command_socket()
+        try:
+            ws.send(cmd.model_dump_json())
+        except websockets.exceptions.ConnectionClosed as e:
+            raise ConnectionError(CONNECTION_LOST_ERROR) from e
 
     # ------------------------------------------------------------------
     # Receive loop
@@ -400,22 +403,19 @@ class WSClient(AbstractClient):
             ConnectionError: If the connection with the server is lost.
 
         """
-        if not self._is_alive:
-            raise ConnectionError("Lost connection with the server.")
-
+        ws = self._require_command_socket()
         task = TaskRequest(uuid=uuid4(), req=task_req, timestamp=datetime.now())
         # Registered before sending: the daemon can answer before send() returns.
         with self._tasks_lock:
             self.tasks[task.uuid] = TaskState(event=threading.Event(), error=None)
 
-        assert self._ws is not None
         try:
-            self._ws.send(task.model_dump_json())
+            ws.send(task.model_dump_json())
         except websockets.exceptions.ConnectionClosed as e:
             # The caller never gets the uuid, so nobody would remove the task.
             with self._tasks_lock:
                 del self.tasks[task.uuid]
-            raise ConnectionError("Lost connection with the server.") from e
+            raise ConnectionError(CONNECTION_LOST_ERROR) from e
 
         return task.uuid
 

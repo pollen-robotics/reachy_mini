@@ -320,6 +320,29 @@ def test_disconnect_fails_waiting_tasks_and_does_not_reconnect(
     assert mock_connect.call_count == 1
 
 
+@pytest.mark.parametrize("send_task", [False, True], ids=["command", "task"])
+@patch("reachy_mini.io.ws_client.ws_sync.connect")
+def test_send_after_disconnect_raises_connection_error(
+    mock_connect: MagicMock, send_task: bool
+) -> None:
+    """Explicit disconnect rejects both sends even with a stale heartbeat."""
+    mock_connect.return_value = _make_fake_ws()
+    client = WSClient(host="localhost", port=1234)
+    client._is_alive = True
+    client.disconnect()
+
+    with pytest.raises(ConnectionError):
+        if send_task:
+            client.send_task_request(GOTO_REQUEST)
+        else:
+            client.send_command(SetTargetCmd(head=[0.0] * 16))
+
+    assert client.tasks == {}
+    mock_connect.return_value.send.assert_called_once_with(
+        UnsubscribeImuCmd().model_dump_json()
+    )
+
+
 def _wait_for(condition: Callable[[], bool], timeout: float = 5.0) -> bool:
     """Poll a condition until it holds or the timeout ends."""
     deadline = time.monotonic() + timeout
