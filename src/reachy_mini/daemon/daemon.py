@@ -479,6 +479,9 @@ class Daemon:
             "headless": headless,
             "use_audio": effective_use_audio,
             "scene": scene,
+            "check_collision": check_collision,
+            "kinematics_engine": kinematics_engine,
+            "hardware_config_filepath": hardware_config_filepath,
         }
 
         self.logger.info("Starting Reachy Mini daemon...")
@@ -769,6 +772,11 @@ class Daemon:
                 "use_audio": use_audio
                 if use_audio is not None
                 else self._start_params["use_audio"],
+                "check_collision": self._start_params["check_collision"],
+                "kinematics_engine": self._start_params["kinematics_engine"],
+                "hardware_config_filepath": self._start_params[
+                    "hardware_config_filepath"
+                ],
                 "wake_up_on_start": wake_up_on_start
                 if wake_up_on_start is not None
                 else False,
