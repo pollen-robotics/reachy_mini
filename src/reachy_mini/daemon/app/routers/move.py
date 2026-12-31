@@ -111,18 +111,17 @@ def create_move_task(coro: Coroutine[Any, Any, None]) -> MoveUUID:
 
 async def stop_move_task(uuid: UUID) -> dict[str, str]:
     """Stop a running move task by cancelling it."""
-    if uuid not in move_tasks:
-        raise KeyError(f"Running move with UUID {uuid} not found")
-
     task = move_tasks.pop(uuid, None)
-    assert task is not None
+    if task is None:
+        raise HTTPException(
+            status_code=404, detail=f"Running move with UUID {uuid} not found"
+        )
 
-    if task:
-        if task.cancel():
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+    if task.cancel():
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
     return {
         "message": f"Stopped move with UUID: {uuid}",
@@ -201,7 +200,7 @@ async def play_recorded_move_dataset(
     return create_move_task(backend.play_move(move))
 
 
-@router.post("/stop")
+@router.post("/stop", responses={404: {"description": "Running move not found"}})
 async def stop_move(uuid: MoveUUID) -> dict[str, str]:
     """Stop a running move task."""
     return await stop_move_task(uuid.uuid)
