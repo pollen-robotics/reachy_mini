@@ -161,3 +161,19 @@ def test_clear_player_flushes_past_the_mixer() -> None:
         assert buffer_after_last_flush()
     finally:
         pipeline.set_state(Gst.State.NULL)
+
+
+def test_record_appsink_does_not_wait_for_the_clock() -> None:
+    """The mic appsink hands buffers over as captured, not a pipeline latency later."""
+    from reachy_mini.media.audio_gstreamer import GStreamerAudio
+
+    fake = SimpleNamespace(
+        SAMPLE_RATE=AudioBase.SAMPLE_RATE,
+        CHANNELS=AudioBase.CHANNELS,
+        _webrtcechoprobe=None,
+        logger=SimpleNamespace(info=lambda *a: None, warning=lambda *a: None),
+    )
+
+    GStreamerAudio._init_pipeline_record(fake, Gst.Pipeline.new("record"))  # type: ignore[arg-type]
+
+    assert fake._appsink_audio.get_property("sync") is False

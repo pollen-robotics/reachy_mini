@@ -142,6 +142,7 @@ class GStreamerAudio(AudioBase):
         self._appsink_audio.set_property("caps", caps)
         self._appsink_audio.set_property("drop", True)  # avoid overflow
         self._appsink_audio.set_property("max-buffers", 200)
+        self._appsink_audio.set_property("sync", False)  # no pipeline-latency wait
 
         audiosrc: Optional[Gst.Element] = None
         webrtcdsp: Optional[Gst.Element] = None
