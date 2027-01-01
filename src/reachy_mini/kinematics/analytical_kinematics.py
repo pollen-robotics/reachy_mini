@@ -6,6 +6,7 @@ use a numerical method (Newton).
 
 import json
 import logging
+import math
 from importlib.resources import files
 from typing import Annotated
 
@@ -15,6 +16,13 @@ from reachy_mini_rust_kinematics import ReachyMiniRustKinematics
 
 import reachy_mini
 from reachy_mini.utils.rotation import Rotation as R
+
+# See the safety limits in docs/source/SDK/core-concept.md.
+_MAX_RELATIVE_YAW = 65
+_MAX_TILT = 40
+_FK_TOLERANCE_DEG = 1
+# (height in metres relative to neutral, yaw in degrees relative to the body)
+_FK_SEEDS = ((-0.03, 0), (-0.03, -60), (-0.03, 60), (0, 0), (0, -45), (0, 45))
 
 # Duplicated for now.
 SLEEP_HEAD_POSE = np.array(
@@ -47,12 +55,18 @@ class AnalyticalKinematics:
         self.start_body_yaw = 0.0
 
         self.motors = data["motors"]
-        for motor in self.motors:
+        mounts = [np.linalg.inv(motor["T_motor_world"]) for motor in self.motors]
+        for motor, mount in zip(self.motors, mounts, strict=True):
             self.kin.add_branch(
                 motor["branch_position"],
-                np.linalg.inv(motor["T_motor_world"]),  # type: ignore[arg-type]
+                mount.tolist(),
                 1 if motor["solution"] else -1,
             )
+
+        # All six motor axes are mounted in the same plane.
+        self._motor_height = float(mounts[0][2, 3])
+        self.last_fk_valid = False
+        self._last_solution: tuple[NDArray[np.float64], float] | None = None
 
         # TODO test with init head pose instead of sleep pose
         sleep_head_pose = SLEEP_HEAD_POSE.copy()
@@ -85,7 +99,7 @@ class AnalyticalKinematics:
             reachy_joints = self.kin.inverse_kinematics_safe(
                 _pose.tolist(),
                 body_yaw=body_yaw,
-                max_relative_yaw=np.deg2rad(65),
+                max_relative_yaw=np.deg2rad(_MAX_RELATIVE_YAW),
                 max_body_yaw=np.deg2rad(160),
             )
         else:
@@ -104,42 +118,81 @@ class AnalyticalKinematics:
     ) -> Annotated[NDArray[np.float64], (4, 4)]:
         """Compute the forward kinematics for a given set of joint angles.
 
+        Try the requested number of Newton steps from the previous solution.
+        If that fails, retry from fixed poses with the same iteration budget
+        as daemon startup (at least 20 steps). If no solution passes the checks,
+        last_fk_valid is False and the last valid pose is returned. Without one,
+        raise RuntimeError.
+
         check_collision is not used by AnalyticalKinematics.
         """
-        body_yaw = joint_angles[0]
-
-        _joint_angles = joint_angles[1:].tolist()
-
         if no_iterations < 1:
             raise ValueError("no_iterations must be at least 1")
 
-        T_world_platform = None
-        ok = False
-        while not ok:
-            for _ in range(no_iterations):
-                T_world_platform = np.array(
-                    self.kin.forward_kinematics(_joint_angles, body_yaw)
+        body_yaw = joint_angles[0]
+        motors = joint_angles[1:].tolist()
+        pose = self._solve_fk(motors, body_yaw, no_iterations)
+        if pose is None:
+            # Closed chains can have several solutions for the same angles.
+            # Retry from level poses in the body frame. A lowered platform
+            # and turns in either direction help near the edges of the workspace.
+            for height, yaw in _FK_SEEDS:
+                seed = np.eye(4)
+                seed[:3, :3] = R.from_euler("z", yaw, degrees=True).as_matrix()
+                seed[2, 3] = self.head_z_offset + height
+                self.kin.reset_forward_kinematics(seed.tolist())
+                pose = self._solve_fk(motors, body_yaw, max(no_iterations, 20))
+                if pose is not None:
+                    break
+
+        if pose is None:
+            if self._last_solution is None:
+                raise RuntimeError("No physically plausible head pose found")
+            if self.last_fk_valid:
+                self.logger.warning(
+                    "No plausible FK solution, keeping the last head pose"
                 )
-            assert T_world_platform is not None
-            euler = R.from_matrix(T_world_platform[:3, :3]).as_euler(
-                "xyz", degrees=True
-            )
-            # check that head is upright. Recompute with epsilon adjustments if not
-            if not (euler[0] > 90 or euler[0] < -90 or euler[1] > 90 or euler[1] < -90):
-                ok = True
-            else:
-                self.logger.warning("Head is not upright, recomputing FK")
-                body_yaw += 0.001
-                _joint_angles = list(np.array(_joint_angles) + 0.001)
-                tmp = np.eye(4)
-                tmp[:3, 3][2] += self.head_z_offset
-                self.kin.reset_forward_kinematics(tmp)  # type: ignore[arg-type]
+            self.last_fk_valid = False
+            # Do not warm start the next frame from a rejected solution.
+            last_pose, last_body_yaw = self._last_solution
+            seed = last_pose.copy()
+            seed[:3, :] = R.from_euler("z", -last_body_yaw).as_matrix() @ seed[:3, :]
+            seed[2, 3] += self.head_z_offset
+            self.kin.reset_forward_kinematics(seed.tolist())
+            return last_pose.copy()
 
-        assert T_world_platform is not None
+        pose[2, 3] -= self.head_z_offset
+        self._last_solution = (pose.copy(), body_yaw)
+        self.last_fk_valid = True
+        return pose
 
-        T_world_platform[:3, 3][2] -= self.head_z_offset
+    def _solve_fk(
+        self, motors: list[float], body_yaw: float, iterations: int
+    ) -> NDArray[np.float64] | None:
+        for _ in range(iterations):
+            result = self.kin.forward_kinematics(motors, body_yaw)
+        pose = np.array(result)
 
-        return T_world_platform
+        # An upright platform can still face backwards or sit below the motors.
+        # The head can wrap through +/-180 degrees in the world frame.
+        roll, pitch, yaw = R.from_matrix(pose[:3, :3]).as_euler("xyz", degrees=True)
+        relative_yaw = math.remainder(yaw - math.degrees(body_yaw), 360)
+        if (
+            pose[2, 3] <= self._motor_height
+            or max(abs(roll), abs(pitch)) > _MAX_TILT + _FK_TOLERANCE_DEG
+            or abs(relative_yaw) > _MAX_RELATIVE_YAW + _FK_TOLERANCE_DEG
+        ):
+            return None
+
+        # An intermediate Newton step can be upright but still far from
+        # convergence. Check all six motors without automatic yaw adjustment.
+        fitted = self.kin.inverse_kinematics(pose.tolist(), body_yaw)
+        if not all(
+            abs(a - b) < math.radians(_FK_TOLERANCE_DEG)
+            for a, b in zip(fitted, motors, strict=True)
+        ):
+            return None
+        return pose
 
     def set_automatic_body_yaw(self, automatic_body_yaw: bool) -> None:
         """Set the automatic body yaw.
