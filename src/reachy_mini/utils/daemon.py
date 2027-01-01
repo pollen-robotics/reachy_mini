@@ -104,9 +104,10 @@ def daemon_check(spawn_daemon: bool, use_sim: bool) -> None:
         script_name: str,
     ) -> tuple[bool, int | None, bool | None]:
         """Check if a specific Python script is running."""
-        found_script = False
-        simluation_enabled = False
         for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+            # Per process: "--sim" on another process says nothing about the daemon.
+            found_script = False
+            simluation_enabled = False
             try:
                 safe_cmdline = proc.info.get("cmdline") or []
                 for cmd in safe_cmdline:
