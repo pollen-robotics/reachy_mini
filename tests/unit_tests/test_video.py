@@ -1,6 +1,8 @@
 """Tests for camera and video handling."""
 
+import platform
 import time
+from typing import TYPE_CHECKING
 
 import numpy as np
 import numpy.typing as npt
@@ -14,6 +16,9 @@ from reachy_mini.media.camera_constants import (
 )
 from reachy_mini.media.media_manager import MediaBackend, MediaManager
 from reachy_mini.utils.daemon import is_local_camera_available
+
+if TYPE_CHECKING:
+    from gi.repository import Gst
 
 SIGNALING_HOST = "reachy-mini.local"
 
@@ -179,3 +184,141 @@ def test_read_jpeg_encodes_bgr_frame() -> None:
     decoded = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
     blue, green, red = (int(c) for c in decoded[16, 16])
     assert red > 200 and green < 40 and blue < 40
+
+
+def _start_ipc_feed() -> "Gst.Pipeline":
+    """Serve a test pattern on the daemon's camera socket, as the media server does."""
+    import os
+
+    from gi.repository import Gst
+
+    from reachy_mini.utils.daemon import CAMERA_SOCKET_PATH
+
+    if os.path.exists(CAMERA_SOCKET_PATH):
+        os.remove(CAMERA_SOCKET_PATH)
+    pipeline = Gst.parse_launch(
+        "videotestsrc is-live=true ! "
+        "video/x-raw,format=BGR,width=640,height=360,framerate=30/1 ! "
+        f"unixfdsink socket-path={CAMERA_SOCKET_PATH}"
+    )
+    pipeline.set_state(Gst.State.PLAYING)
+    for _ in range(40):
+        if is_local_camera_available():
+            return pipeline
+        time.sleep(0.1)
+    pipeline.set_state(Gst.State.NULL)
+    pytest.fail("IPC endpoint was not created in time")
+
+
+@pytest.mark.video
+@pytest.mark.skipif(
+    platform.system() == "Windows", reason="restarts the Unix camera socket"
+)
+def test_face_tracker_reconnects_after_the_camera_feed_restarts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Detection resumes when the daemon stops then restarts its camera feed.
+
+    This is what a ``/api/media/release`` then ``/api/media/acquire`` does.
+    """
+    import gi
+
+    gi.require_version("Gst", "1.0")
+    from gi.repository import Gst
+
+    from reachy_mini.vision import face_tracking
+
+    Gst.init([])
+    if Gst.ElementFactory.find("unixfdsink") is None:
+        pytest.skip("unixfdsink not available")
+
+    frames = 0
+
+    class CountingDetector:
+        def detect(self, frame: npt.NDArray[np.uint8]) -> list[object]:
+            nonlocal frames
+            frames += 1
+            return []
+
+    def frames_within(seconds: float) -> int:
+        start = frames
+        deadline = time.monotonic() + seconds
+        while frames == start and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return frames - start
+
+    monkeypatch.setattr(face_tracking, "FaceDetector", CountingDetector)
+    feed = _start_ipc_feed()
+    tracker = face_tracking.FaceTracker()
+    tracker.start(ReachyMiniLiteCamSpecs())
+    tracker.set_active(True)
+    try:
+        assert frames_within(5.0) > 0
+
+        feed.set_state(Gst.State.NULL)
+        time.sleep(0.5)
+        feed = _start_ipc_feed()
+
+        assert frames_within(5.0) > 0, "the tracker did not reconnect"
+    finally:
+        tracker.stop()
+        feed.set_state(Gst.State.NULL)
+
+
+@pytest.mark.video
+@pytest.mark.skipif(
+    platform.system() == "Windows", reason="stops the Unix camera socket"
+)
+def test_face_tracker_drops_the_last_face_when_the_feed_stops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stopped feed reports a miss instead of the last face seen."""
+    from types import SimpleNamespace
+
+    import gi
+
+    gi.require_version("Gst", "1.0")
+    from gi.repository import Gst
+
+    from reachy_mini.vision import face_tracking
+
+    Gst.init([])
+    if Gst.ElementFactory.find("unixfdsink") is None:
+        pytest.skip("unixfdsink not available")
+
+    class CentredFaceDetector:
+        def detect(self, frame: npt.NDArray[np.uint8]) -> list[object]:
+            return [
+                SimpleNamespace(
+                    bbox=(140.0, 60.0, 40.0, 48.0),
+                    right_eye=(152.0, 78.0),
+                    left_eye=(168.0, 78.0),
+                    nose=(160.0, 88.0),
+                )
+            ]
+
+    def detected_within(seconds: float, expected: bool) -> bool:
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            # The daemon shares its head pose on every control tick.
+            tracker.publish_head_pose(np.eye(3))
+            target = tracker.latest()
+            if target is not None and target.detected is expected:
+                return True
+            time.sleep(0.05)
+        return False
+
+    monkeypatch.setattr(face_tracking, "FaceDetector", CentredFaceDetector)
+    feed = _start_ipc_feed()
+    tracker = face_tracking.FaceTracker()
+    tracker.start(ReachyMiniLiteCamSpecs())
+    tracker.set_active(True)
+    try:
+        assert detected_within(5.0, True)
+
+        feed.set_state(Gst.State.NULL)
+
+        assert detected_within(3.0, False), "the last face is still reported"
+    finally:
+        tracker.stop()
+        feed.set_state(Gst.State.NULL)
