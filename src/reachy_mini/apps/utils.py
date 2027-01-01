@@ -32,6 +32,10 @@ async def running_command(
     assert proc.stdout is not None  # for mypy
     assert proc.stderr is not None  # for mypy
 
+    # Read stderr while stdout is streamed: a child blocked on a full stderr
+    # pipe never closes stdout, and the loop below would wait on it forever.
+    stderr_task = asyncio.create_task(proc.stderr.read())
+
     # Stream output line by line
     while True:
         line = await proc.stdout.readline()
@@ -40,7 +44,7 @@ async def running_command(
         logger.info(line.decode().rstrip())
 
     # Also log any remaining stderr
-    err = await proc.stderr.read()
+    err = await stderr_task
     if err:
         logger.error(err.decode().rstrip())
 
