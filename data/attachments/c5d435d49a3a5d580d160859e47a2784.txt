@@ -1,2 +1,0 @@
-INFO     logs_job_c7802f4c-c319-49c3-90d5-8cf0060e07e1:test_bg_job_register.py:93 working
-INFO     logs_job_c7802f4c-c319-49c3-90d5-8cf0060e07e1:bg_job_register.py:102 Job 'test' completed successfully
