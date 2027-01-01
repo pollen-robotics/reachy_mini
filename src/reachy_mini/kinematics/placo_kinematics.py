@@ -24,7 +24,7 @@ class PlacoKinematics:
         self,
         urdf_path: str,
         dt: float = 0.02,
-        automatic_body_yaw: bool = False,
+        automatic_body_yaw: bool = True,
         check_collision: bool = False,
         log_level: str = "INFO",
     ) -> None:
@@ -33,7 +33,8 @@ class PlacoKinematics:
         Args:
             urdf_path (str): Path to the URDF file of the Reachy Mini robot.
             dt (float): Time step for the kinematics solver. Default is 0.02 seconds.
-            automatic_body_yaw (bool): If True, the body yaw will be used to compute the IK and FK. Default is False.
+            automatic_body_yaw (bool): If True, the solver turns the body to follow the head. If False, the body stays
+                close to the body yaw passed to ik(). Same meaning as in set_automatic_body_yaw(). Default is True.
             check_collision (bool): If True, checks for collisions after solving IK. (default: False)
             log_level (str): Logging level for the kinematics computations.
 
@@ -148,10 +149,7 @@ class PlacoKinematics:
         # regularization
         self.ik_yaw_joint_task = self.ik_solver.add_joints_task()
         self.ik_yaw_joint_task.set_joints({"yaw_body": 0})
-        if not self.automatic_body_yaw:
-            self.ik_yaw_joint_task.configure("joints", "soft", 5e-5)
-        else:
-            self.ik_yaw_joint_task.configure("joints", "soft", 3.0)
+        self.set_automatic_body_yaw(automatic_body_yaw)
 
         # joint limit tasks (values form URDF)
         self.ik_solver.enable_velocity_limits(True)
