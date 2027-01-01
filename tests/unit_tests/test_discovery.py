@@ -12,6 +12,7 @@ from reachy_mini.utils.discovery import (
     SERVICE_TYPE,
     DiscoveredRobot,
     MdnsServiceRegistration,
+    _dnssd_resolve,
     _RobotCollector,
     find_robots,
 )
@@ -158,6 +159,41 @@ def test_robot_collector_skips_none_info():
 
     collector.add_service(mock_zc, SERVICE_TYPE, "unknown._reachy-mini._tcp.local.")
     assert len(collector.robots) == 0
+
+
+@pytest.mark.parametrize(
+    "printed,name",
+    [
+        (r"test_robot", "test_robot"),
+        (r"Living\ Room", "Living Room"),
+        (r"Rémi\'s\ Küche\ \(2\)", "Rémi's Küche (2)"),
+        ("リビング\u3000ルーム", "リビング\u3000ルーム"),
+        (r"a\\\\b", r"a\b"),
+    ],
+    ids=["plain", "space", "quote-and-parens", "wide-space", "backslash"],
+)
+def test_dnssd_resolve_unescapes_txt_values(monkeypatch, printed, name):
+    """_dnssd_resolve undoes the shell escaping `dns-sd -L` applies to TXT values."""
+    # Before 10:00 the timestamp is padded, so the first line starts with a space too.
+    output = (
+        " 9:41:00.000  Rémi's\\032robot._reachy-mini._tcp.local. can be reached at reachy-mini.local.:8000 (interface 15)\n"
+        f" robot_name={printed} address=10.0.0.1 model=Reachy\\ Mini\\ Lite manufacturer=Pollen\\ Robotics api=rest+ws\n"
+    )
+    proc = MagicMock(stdout=output.encode().splitlines(keepends=True))
+    monkeypatch.setattr("reachy_mini.utils.discovery.subprocess.Popen", lambda *a, **kw: proc)
+    monkeypatch.setattr("reachy_mini.utils.discovery.time.sleep", lambda s: None)
+
+    robot = _dnssd_resolve(name, "_reachy-mini._tcp")
+
+    assert robot is not None
+    assert (robot.name, robot.host, robot.port) == (name, "reachy-mini.local.", 8000)
+    assert robot.properties == {
+        "robot_name": name,
+        "address": "10.0.0.1",
+        "model": "Reachy Mini Lite",
+        "manufacturer": "Pollen Robotics",
+        "api": "rest+ws",
+    }
 
 
 @patch("reachy_mini.utils.discovery._filter_alive")

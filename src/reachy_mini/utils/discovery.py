@@ -347,9 +347,11 @@ def _dnssd_resolve(name: str, service_type: str) -> DiscoveredRobot | None:
         if reach_match:
             host = reach_match.group(1)
             port = int(reach_match.group(2))
-        # TXT record line starts with whitespace
+        # TXT record line starts with whitespace. dns-sd escapes its values for the
+        # shell: "\ " is a space, "\'" a quote, four backslashes are one backslash.
         if line.startswith(" ") or line.startswith("\t"):
-            for pair in line.split():
+            for pair in re.findall(r"(?:\\.|[^\\\s])+", line, re.ASCII):
+                pair = re.sub(r"\\(?:\\\\)?(.)", r"\1", pair)
                 if "=" in pair:
                     k, v = pair.split("=", 1)
                     properties[k] = v
