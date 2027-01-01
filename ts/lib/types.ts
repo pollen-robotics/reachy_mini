@@ -441,7 +441,8 @@ export interface ReachyMiniInstance extends EventTarget {
     readonly robots: RobotInfo[];
     /**
      * Mirror of the latest "state" event detail. Fields appear only once
-     * the daemon has sent the corresponding source field.
+     * the daemon has sent the corresponding source field. Emptied when
+     * the session ends or reconnects.
      */
     readonly robotState: RobotState;
     readonly username: string | null;

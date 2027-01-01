@@ -1073,6 +1073,10 @@ export class ReachyMini extends EventTarget implements ReachyMiniInstance {
         if (this._dc) { this._dc.close(); this._dc = null; }
         this._iceConnected = false;
         this._dcOpen = false;
+        // The daemon puts an unowned robot to sleep, so this state says
+        // nothing about the next session: a stale `motor_mode` would make
+        // ensureAwake() skip the wake-up of a limp robot.
+        this._robotState = {};
         const sessionId = this._sessionId;
         this._sessionId = null;
         this._retireSession(sessionId);
