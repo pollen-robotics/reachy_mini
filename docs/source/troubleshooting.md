@@ -190,7 +190,7 @@ To fix the darkness issue specifically, set `auto-exposure-priority=1` using the
 <details>
 <summary><strong>A part is missing in my package</strong></summary>
 
-Be sure to unpack everything first. Some parts are pre-assembled (e.g the bottom head part is already placed in the back head part).
+Be sure to unpack everything first. Some parts are pre-assembled (e.g the bottom head part is already placed in the back head part). In the same way, a piece can be attached to the head piece in the head box and is easily overlooked: check the head piece carefully before concluding that a part is missing.
 
 ![head_parts](https://github.com/pollen-robotics/reachy_mini/raw/main/docs/assets/head_parts.jpg)
 
