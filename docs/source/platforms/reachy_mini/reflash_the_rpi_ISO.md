@@ -132,6 +132,7 @@ https://www.raspberrypi.com/software/
      ```
 
    - **Windows**: run the **RPiBoot** executable that you installed in the previous step.
+   It is the `rpi-mass-storage-gadget64` executable in `C:\Program Files (x86)\Raspberry Pi`, and it also appears in the Start menu, in a **Raspberry Pi** folder (under your user's `AppData\Roaming\Microsoft\Windows\Start Menu\Programs`).
    Make sure to use `rpiboot-CM4-CM5 - Mass storage Gadget` and not `rpiboot-CM-CM2-CM3`.
   
    ⚠️ In both cases, make sure you do not close the terminal window opened by rpiboot.
