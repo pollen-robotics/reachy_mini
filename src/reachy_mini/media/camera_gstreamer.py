@@ -41,7 +41,7 @@ Example usage::
 
 import platform
 import time
-from threading import Thread
+from threading import Lock, Thread
 from typing import Optional
 
 import numpy as np
@@ -111,6 +111,9 @@ class GStreamerCamera(CameraBase):
 
         self._loop = GLib.MainLoop()
         self._thread_bus_calls: Optional[Thread] = None
+        self._startup_frame_lock = Lock()
+        self._startup_generation = 0
+        self._startup_frame: Optional[bytes] = None
 
         if camera_specs is not None:
             self.camera_specs: CameraSpecs = camera_specs
@@ -239,6 +242,10 @@ class GStreamerCamera(CameraBase):
 
     def open(self) -> None:
         """Start the GStreamer pipeline and begin receiving frames."""
+        with self._startup_frame_lock:
+            self._startup_generation += 1
+            startup_generation = self._startup_generation
+            self._startup_frame = None
         self.pipeline.set_state(Gst.State.PLAYING)
         self._thread_bus_calls = Thread(target=self._handle_bus_calls, daemon=True)
         self._thread_bus_calls.start()
@@ -248,7 +255,12 @@ class GStreamerCamera(CameraBase):
         deadline = time.monotonic() + 2.0
         try:
             while time.monotonic() < deadline:
-                if self._appsink_video.emit("try-pull-sample", 100_000_000) is not None:
+                frame = get_sample(self._appsink_video, self.logger, 100_000_000)
+                if frame is not None:
+                    with self._startup_frame_lock:
+                        # A close or a newer open can supersede this sample pull.
+                        if startup_generation == self._startup_generation:
+                            self._startup_frame = frame
                     break
         except Exception:
             pass
@@ -261,7 +273,16 @@ class GStreamerCamera(CameraBase):
             or ``None`` if no frame is available within the timeout.
 
         """
-        data = get_sample(self._appsink_video, self.logger)
+        with self._startup_frame_lock:
+            startup_frame = self._startup_frame
+            self._startup_frame = None
+        if startup_frame is None:
+            data = get_sample(self._appsink_video, self.logger)
+        else:
+            # Prefer a newer queued frame. The startup frame is a one-read fallback.
+            data = get_sample(self._appsink_video, self.logger, timeout_ns=0)
+            if data is None:
+                data = startup_frame
         if data is None:
             return None
         return np.frombuffer(data, dtype=np.uint8).reshape(
@@ -270,6 +291,9 @@ class GStreamerCamera(CameraBase):
 
     def close(self) -> None:
         """Stop the pipeline and release resources."""
+        with self._startup_frame_lock:
+            self._startup_generation += 1
+            self._startup_frame = None
         self._release_jpeg_encoder()
         self._loop.quit()
         self.pipeline.set_state(Gst.State.NULL)
