@@ -60,6 +60,7 @@ from threading import Thread
 from typing import Optional
 
 import numpy as np
+import numpy.typing as npt
 
 from reachy_mini.media.audio_base import (
     AEC_PROBE_NAME,
@@ -122,17 +123,34 @@ class GStreamerAudio(AudioBase):
 
         self._webrtcechoprobe: Optional[Gst.Element] = None
 
-        # Single pipeline holds both record and playback chains so that
-        # webrtcdsp + webrtcechoprobe share a clock (required by the
-        # GStreamer webrtcdsp docs to align the far-end reference with
-        # the mic capture).
-        self._pipeline = Gst.Pipeline.new("reachymini_audio")
-        self._init_pipeline_record(self._pipeline)
-        self._bus = self._pipeline.get_bus()
-        self._bus.add_watch(GLib.PRIORITY_DEFAULT, self._on_bus_message, self._pipeline)
+        self._recording = False
+        self._playing = False
+
+        self._pipeline_record = Gst.Pipeline.new("reachymini_audio_record")
+        self._init_pipeline_record(self._pipeline_record)
+        # One pipeline per direction, so stopping or flushing playback never
+        # touches the mic. Except with the software AEC: webrtcdsp and
+        # webrtcechoprobe must share a clock and base time to align the
+        # far-end reference with the mic, and restarting playback in its own
+        # pipeline loses that alignment.
+        self._shared_pipeline = self._webrtcechoprobe is not None
+        self._pipeline_playback = (
+            self._pipeline_record
+            if self._shared_pipeline
+            else Gst.Pipeline.new("reachymini_audio_playback")
+        )
+        self._buses: list[Gst.Bus] = []
+        self._watch_bus(self._pipeline_record)
+        if not self._shared_pipeline:
+            self._watch_bus(self._pipeline_playback)
 
         self._sound = SoundPlaybin(self.logger, on_end=self._on_sound_end)
-        self._init_pipeline_playback(self._pipeline)
+        self._init_pipeline_playback(self._pipeline_playback)
+
+    def _watch_bus(self, pipeline: Gst.Pipeline) -> None:
+        bus = pipeline.get_bus()
+        bus.add_watch(GLib.PRIORITY_DEFAULT, self._on_bus_message, pipeline)
+        self._buses.append(bus)
 
     def _init_pipeline_record(self, pipeline: Gst.Pipeline) -> None:
         self._appsink_audio = Gst.ElementFactory.make("appsink")
@@ -480,16 +498,29 @@ class GStreamerAudio(AudioBase):
 
     def _dump_latency(self) -> None:
         query = Gst.Query.new_latency()
-        self._pipeline.query(query)
+        self._pipeline_playback.query(query)
         self.logger.info(f"Audio pipeline latency {query.parse_latency()}")
 
     def start_recording(self) -> None:
         """Start capturing audio from the microphone."""
-        self._pipeline.set_state(Gst.State.PLAYING)
+        if self._shared_pipeline and self._playing and not self._recording:
+            # Drop what the mic captured for playback's sake and realign the AEC.
+            self._pipeline_record.set_state(Gst.State.NULL)
+        self._recording = True
+        self._pipeline_record.set_state(Gst.State.PLAYING)
+
+    def get_audio_sample(self) -> Optional[npt.NDArray[np.float32]]:
+        """Pull the next recorded audio chunk; ``None`` unless recording."""
+        if self._shared_pipeline and not self._recording:
+            # The pipeline may be running for playback alone.
+            return None
+        return super().get_audio_sample()
 
     def stop_recording(self) -> None:
-        """Stop the recording pipeline."""
-        self._pipeline.set_state(Gst.State.NULL)
+        """Stop capturing audio; playback goes on."""
+        self._recording = False
+        if not (self._shared_pipeline and self._playing):
+            self._pipeline_record.set_state(Gst.State.NULL)
 
     def start_playing(self) -> None:
         """Start the playback pipeline so ``push_audio_sample`` can feed data."""
@@ -497,17 +528,30 @@ class GStreamerAudio(AudioBase):
         if wobbler is not None:
             wobbler.start()
         self._appsrc_pts = -1
-        self._pipeline.set_state(Gst.State.PLAYING)
+        self._playing = True
+        self._pipeline_playback.set_state(Gst.State.PLAYING)
         GLib.timeout_add_seconds(5, self._dump_latency)
 
     def stop_playing(self) -> None:
-        """Stop the playback pipeline."""
+        """Stop playback and drop queued audio; recording goes on."""
         wobbler = self._head_wobbler
         if wobbler is not None:
             wobbler.stop()
         self._appsrc_pts = -1
-        self._pipeline.set_state(Gst.State.NULL)
+        self._playing = False
+        self._pipeline_playback.set_state(Gst.State.NULL)
+        if self._shared_pipeline and self._recording:
+            # Restart for the mic. A flush would keep it gapless, but the AEC
+            # drifts out of alignment after a few of them.
+            self._pipeline_record.set_state(Gst.State.PLAYING)
         self._sound.stop()
+
+    def push_audio_sample(self, data: npt.NDArray[np.float32]) -> None:
+        """Push audio data to the speaker; dropped unless playback is started."""
+        if self._shared_pipeline and not self._playing:
+            # The pipeline may be running for the mic alone.
+            return
+        super().push_audio_sample(data)
 
     def clear_player(self) -> None:
         """Drop all queued playback audio immediately (barge-in)."""
@@ -518,7 +562,7 @@ class GStreamerAudio(AudioBase):
             self._appsrc_pts = -1
             # Paused so the mixer can't push into the flush: FLUSHING would
             # stop its output task for good.
-            self._pipeline.set_state(Gst.State.PAUSED)
+            self._pipeline_playback.set_state(Gst.State.PAUSED)
             self._appsrc.send_event(Gst.Event.new_flush_start())
             self._appsrc.send_event(Gst.Event.new_flush_stop(reset_time=False))
             # audiomixer doesn't forward a single-pad flush: flush its output
@@ -530,7 +574,7 @@ class GStreamerAudio(AudioBase):
             if segment is not None:
                 # A copy: GStreamer 1.24 skips re-pushing the same event object.
                 mixer_src.push_event(Gst.Event.new_segment(segment.parse_segment()))
-            self._pipeline.set_state(Gst.State.PLAYING)
+            self._pipeline_playback.set_state(Gst.State.PLAYING)
             self.logger.info("Cleared player queue")
         else:
             self.logger.warning(
@@ -662,4 +706,5 @@ class GStreamerAudio(AudioBase):
         """Ensure GStreamer resources are released."""
         self.cleanup()
         self._loop.quit()
-        self._bus.remove_watch()
+        for bus in self._buses:
+            bus.remove_watch()
