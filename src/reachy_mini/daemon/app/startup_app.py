@@ -1,10 +1,13 @@
-"""Helpers for daemon startup-app installation and idle antenna launch."""
+"""Helpers for daemon startup-app installation and idle launch by antenna touch or head rub."""
 
 import asyncio
 import logging
-from collections.abc import Callable
+import math
+import time
+from collections import deque
+from collections.abc import Callable, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from reachy_mini.apps import SourceKind
@@ -29,6 +32,21 @@ STARTUP_APP_ANTENNA_MOTION_EPS_RAD = 0.02
 # After the motors switch on or off, polls the antennas must hold still (within
 # the motion eps) before the watcher takes their new rest position.
 STARTUP_APP_ANTENNA_SETTLE_POLLS = 5
+# Head rub on a sleeping robot. A firm rub turns the head, which the motors
+# report even while they are off; a gentle one only shakes it, which the IMU
+# (Wireless) feels. Tuned on recorded rubs, footsteps and knocks.
+# The weakest recorded firm rub turns a head joint by 0.0138 rad, a knock on the
+# table by up to 0.0107.
+HEAD_RUB_MOVED_RAD = 0.012
+# RMS gyro speed over the window: the gentlest recorded rub is just above it.
+HEAD_RUB_SHAKE_RAD_S = 0.03
+HEAD_RUB_SHAKING_SAMPLE_RAD_S = 0.02
+# Share of the window spent shaking: a knock is one jolt, a rub keeps going.
+HEAD_RUB_SHAKING_FRACTION = 0.6
+HEAD_RUB_WINDOW_S = 2.0
+# The head sinks for less than a second after the motors switch off. Longer than
+# needed, this would miss a rub that follows a first touch.
+HEAD_RUB_SETTLE_S = 1.0
 CONVERSATION_APP_NAME = "reachy_mini_conversation_app"
 POST_UPDATE_CHECK_TIMEOUT_S = 3.0
 
@@ -171,6 +189,94 @@ class AntennaTouchDetector:
         return False
 
 
+@dataclass
+class HeadRubDetector:
+    """Reports a rub once when someone rubs the head of a sleeping robot.
+
+    Only a head that has rested for ``settle_s`` counts, so the head sinking
+    as the motors switch off is not a rub.
+    """
+
+    moved_rad: float = HEAD_RUB_MOVED_RAD
+    shake_rad_s: float = HEAD_RUB_SHAKE_RAD_S
+    shaking_sample_rad_s: float = HEAD_RUB_SHAKING_SAMPLE_RAD_S
+    shaking_fraction: float = HEAD_RUB_SHAKING_FRACTION
+    window_s: float = HEAD_RUB_WINDOW_S
+    settle_s: float = HEAD_RUB_SETTLE_S
+    _recent: deque[tuple[float, tuple[float, ...], tuple[float, ...] | None]] = field(
+        default_factory=deque
+    )
+    _still_since: float | None = None
+
+    def reset(self) -> None:
+        """Forget what was seen, and wait for the head to rest again."""
+        self._recent.clear()
+        self._still_since = None
+
+    def _turned(self) -> bool:
+        joints = [j for _, j, _ in self._recent]
+        return any(max(axis) - min(axis) >= self.moved_rad for axis in zip(*joints))
+
+    def _shaken(self) -> bool:
+        gyros = [g for _, _, g in self._recent if g is not None]
+        if not gyros or self._recent[-1][0] - self._recent[0][0] < 0.9 * self.window_s:
+            return False
+        drift = [sum(axis) / len(gyros) for axis in zip(*gyros)]
+        speeds = [math.dist(g, drift) for g in gyros]
+        rms = math.sqrt(sum(s * s for s in speeds) / len(speeds))
+        shaking = sum(s > self.shaking_sample_rad_s for s in speeds) / len(speeds)
+        return rms >= self.shake_rad_s and shaking >= self.shaking_fraction
+
+    def update(
+        self,
+        now: float,
+        joints: Sequence[float],
+        gyro: Sequence[float] | None,
+        asleep: bool,
+    ) -> bool:
+        """Add a reading; return True when it completes a rub.
+
+        ``gyro`` is None on robots without an IMU: firm rubs still count.
+        """
+        if not asleep:
+            self.reset()
+            return False
+        self._recent.append((now, tuple(joints), None if gyro is None else tuple(gyro)))
+        while now - self._recent[0][0] > self.window_s:
+            self._recent.popleft()
+        if not (self._turned() or self._shaken()):
+            if self._still_since is None:
+                self._still_since = now
+            return False
+        was_resting = (
+            self._still_since is not None and now - self._still_since >= self.settle_s
+        )
+        self._still_since = None
+        return was_resting
+
+
+def _read_head_joints(backend: Any) -> tuple[float, ...] | None:
+    """Read the present head joints (body yaw included), or None if unavailable."""
+    try:
+        joints = backend.get_present_head_joint_positions()
+        return None if joints is None else tuple(float(j) for j in joints)
+    except Exception:
+        return None
+
+
+def _read_gyro(backend: Any) -> tuple[float, float, float] | None:
+    """Read the IMU gyroscope, or None on robots without an IMU."""
+    get_imu_data = getattr(backend, "get_imu_data", None)
+    imu = get_imu_data() if get_imu_data is not None else None
+    gyro = getattr(imu, "gyroscope", None)
+    if gyro is None:
+        return None
+    try:
+        return (float(gyro[0]), float(gyro[1]), float(gyro[2]))
+    except (IndexError, TypeError, ValueError):
+        return None
+
+
 def _as_antenna_pair(values: Any) -> tuple[float, float] | None:
     """Convert a backend antenna vector to a typed pair, or None if missing."""
     if values is None:
@@ -219,17 +325,18 @@ async def start_startup_app_if_idle(
     app_manager: AppManager,
     daemon: "Daemon",
     name: str,
+    reason: str = "antenna touch",
 ) -> bool:
     """Start the startup app only if the managed app slot is still free."""
     if not _startup_app_slot_is_free(app_manager, daemon):
         return False
 
     try:
-        logger.info(f"Auto-starting app from antenna touch: {name}")
+        logger.info(f"Auto-starting app from {reason}: {name}")
         await app_manager.start_app(name, evict_remote=False)
         return True
     except Exception as e:
-        logger.error(f"Failed to auto-start app '{name}' from antenna touch: {e}")
+        logger.error(f"Failed to auto-start app '{name}' from {reason}: {e}")
         return False
 
 
@@ -237,6 +344,7 @@ async def wake_or_start_startup_app_if_idle(
     app_manager: AppManager,
     daemon: "Daemon",
     name: str,
+    reason: str = "antenna touch",
 ) -> bool:
     """Wake a sleeping idle robot, then start the startup app if still idle."""
     if not _startup_app_slot_is_free(app_manager, daemon):
@@ -254,7 +362,7 @@ async def wake_or_start_startup_app_if_idle(
             # Already up: just ack the touch with the wake sound.
             backend.play_sound("wake_up.wav")
         else:
-            logger.info(f"Waking up from antenna touch before starting app: {name}")
+            logger.info(f"Waking up from {reason} before starting app: {name}")
             backend.set_motor_control_mode(MotorControlMode.Enabled)
             # force: the predicate above already ruled a wake is due, and the
             # set_motor_control_mode may have satisfied wake_up's own check.
@@ -266,9 +374,9 @@ async def wake_or_start_startup_app_if_idle(
             if not _startup_app_slot_is_free(app_manager, daemon):
                 return True
 
-        return await start_startup_app_if_idle(app_manager, daemon, name)
+        return await start_startup_app_if_idle(app_manager, daemon, name, reason)
     except Exception as e:
-        logger.error(f"Failed to wake/start app '{name}' from antenna touch: {e}")
+        logger.error(f"Failed to wake/start app '{name}' from {reason}: {e}")
         return False
 
 
@@ -278,12 +386,15 @@ async def watch_antennas_for_startup_app(
     name: str,
     *,
     detector: AntennaTouchDetector | None = None,
+    head_rub: HeadRubDetector | None = None,
     idle_poll_interval_s: float = STARTUP_APP_ANTENNA_IDLE_POLL_INTERVAL_S,
     blocked_poll_interval_s: float = STARTUP_APP_ANTENNA_BLOCKED_POLL_INTERVAL_S,
 ) -> None:
-    """Start the startup app when an idle robot receives an antenna touch."""
+    """Start the startup app when an idle robot gets an antenna touch or a head rub."""
     detector = detector or AntennaTouchDetector()
     detector.reset()
+    head_rub = head_rub or HeadRubDetector()
+    head_rub.reset()
     prev_target: tuple[float, float] | None = None
     # When the motors switch off (the end of a go-to-sleep), the antennas can
     # drop under their own weight with no command: that is no touch. Each
@@ -298,12 +409,14 @@ async def watch_antennas_for_startup_app(
             backend = daemon.backend
             if backend is None or not backend.ready.is_set():
                 detector.reset()
+                head_rub.reset()
                 prev_target = None
                 await asyncio.sleep(blocked_poll_interval_s)
                 continue
 
             if not _startup_app_slot_is_free(app_manager, daemon):
                 detector.reset()
+                head_rub.reset()
                 await asyncio.sleep(blocked_poll_interval_s)
                 continue
 
@@ -323,6 +436,22 @@ async def watch_antennas_for_startup_app(
             if prev_mode is not None and mode != prev_mode:
                 settling, still_polls, prev_present = True, 0, None
             prev_mode = mode
+
+            joints = _read_head_joints(backend)
+            if joints is not None and head_rub.update(
+                time.monotonic(),
+                joints,
+                _read_gyro(backend),
+                mode == MotorControlMode.Disabled,
+            ):
+                started = await wake_or_start_startup_app_if_idle(
+                    app_manager, daemon, name, "head rub"
+                )
+                if not started:
+                    head_rub.reset()
+                detector.reset()
+                await asyncio.sleep(blocked_poll_interval_s)
+                continue
 
             present = _read_current_antenna_pair(backend)
             if present is None:
@@ -358,6 +487,7 @@ async def watch_antennas_for_startup_app(
         except Exception as e:
             logger.warning(f"Startup app antenna watcher error: {e}")
             detector.reset()
+            head_rub.reset()
             await asyncio.sleep(blocked_poll_interval_s)
 
 
