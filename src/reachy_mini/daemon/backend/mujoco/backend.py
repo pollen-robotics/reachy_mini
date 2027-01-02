@@ -8,7 +8,9 @@ It includes methods for running the simulation, getting joint positions, and con
 
 import logging
 import time
+import xml.etree.ElementTree as ET
 from importlib.resources import files
+from pathlib import Path
 from threading import Thread
 from typing import Annotated, Any
 
@@ -35,6 +37,58 @@ from .utils import (
 CAMERA_REACHY = "eye_camera"
 CAMERA_STUDIO_CLOSE = "studio_close"
 CAMERA_SIZES = {CAMERA_REACHY: (1280, 720), CAMERA_STUDIO_CLOSE: (640, 640)}
+
+
+def _load_mjmodel_from_string(scene_path: Path) -> mujoco.MjModel:
+    """Load an MJCF scene and its referenced assets in memory.
+
+    Used as a fallback on Windows when MuJoCo's C file loader cannot open an
+    absolute path containing non-ASCII characters.
+    """
+    assets: dict[str, bytes] = {}
+    visited: set[Path] = set()
+
+    def collect(xml_path: Path) -> None:
+        resolved = xml_path.resolve()
+        if resolved in visited:
+            return
+        visited.add(resolved)
+        xml_dir = resolved.parent
+        root = ET.fromstring(resolved.read_text(encoding="utf-8"))
+        meshdir = xml_dir
+        texturedir = xml_dir
+        for compiler in root.findall(".//compiler"):
+            if assetdir := compiler.attrib.get("assetdir"):
+                meshdir = xml_dir / assetdir
+                texturedir = xml_dir / assetdir
+            if mesh_attr := compiler.attrib.get("meshdir"):
+                meshdir = xml_dir / mesh_attr
+            if tex_attr := compiler.attrib.get("texturedir"):
+                texturedir = xml_dir / tex_attr
+        for include in root.findall(".//include"):
+            if rel := include.attrib.get("file"):
+                include_path = (xml_dir / rel).resolve()
+                assets[rel] = include_path.read_bytes()
+                collect(include_path)
+        for tag, base_dir in (("mesh", meshdir), ("texture", texturedir)):
+            for elem in root.findall(f".//{tag}"):
+                if rel := elem.attrib.get("file"):
+                    assets[rel] = (base_dir / rel).resolve().read_bytes()
+
+    collect(scene_path)
+    return mujoco.MjModel.from_xml_string(
+        scene_path.read_text(encoding="utf-8"), assets=assets
+    )
+
+
+def _load_mjmodel(scene_path: Path) -> mujoco.MjModel:
+    """Load an MJCF scene, falling back to in-memory assets on non-ASCII paths."""
+    try:
+        return mujoco.MjModel.from_xml_path(str(scene_path))
+    except ValueError:
+        if not scene_path.is_file() or str(scene_path).isascii():
+            raise
+        return _load_mjmodel_from_string(scene_path)
 
 
 class MujocoBackend(Backend):
@@ -78,12 +132,10 @@ class MujocoBackend(Backend):
         ]
         self._SLEEP_HEAD_JOINT_POSITIONS = SLEEP_HEAD_JOINT_POSITIONS
 
-        mjcf_root_path = str(
-            files(reachy_mini).joinpath("descriptions/reachy_mini/mjcf/")
+        mjcf_root_path = Path(
+            str(files(reachy_mini).joinpath("descriptions/reachy_mini/mjcf"))
         )
-        self.model = mujoco.MjModel.from_xml_path(
-            f"{mjcf_root_path}/scenes/{scene}.xml"
-        )
+        self.model = _load_mjmodel(mjcf_root_path / "scenes" / f"{scene}.xml")
         self.data = mujoco.MjData(self.model)
         self.model.opt.timestep = 0.002  # s, simulation timestep, 500hz
         self.decimation = 10  # -> 50hz control loop
