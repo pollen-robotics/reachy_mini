@@ -845,6 +845,12 @@ mini.enable_motors()
 mini.wake_up()
 ```
 
+If it reads `MotorControlMode.Enabled`, look at two more fields of `backend_status`:
+- `motors_off`: motors that have no torque although the robot is enabled. They ignore every command.
+- `hardware_errors`: the errors each motor reports. A motor turns itself off on an overload, overheating or electrical shock error.
+
+If `motors_off` lists motors and `hardware_errors` is empty, call `mini.disable_motors()` then `mini.enable_motors()` to turn them back on. If a motor reports an error, look for what blocks or overloads it before you restart the robot.
+
 Note that a limp robot keeps its head down in the sleep position, close to the body. The camera then faces the inside of the shell and returns a dark, almost uniform image with exposure and gain at their maximum, which is easy to mistake for a broken camera. Check that the head is really up before investigating the camera.
 
 The **Why are the motors "limp" or "stiff"? (Compliancy)** entry above describes the different motor modes.

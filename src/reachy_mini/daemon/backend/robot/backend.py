@@ -106,6 +106,8 @@ class RobotBackend(Backend):
             last_alive=None,
             control_loop_stats={},
         )
+        # Motors found off by the last health check, see _update_motors_off().
+        self._motors_seen_off: set[str] = set()
         self._stats_record_period = 1.0  # seconds
         self._stats: dict[str, Any] = {
             "timestamps": [],
@@ -318,12 +320,7 @@ class RobotBackend(Backend):
                 time.time() - self.last_hardware_error_check_time
                 > self.hardware_error_check_period
             ):
-                hardware_errors = self.read_hardware_errors()
-                if hardware_errors:
-                    for motor_name, errors in hardware_errors.items():
-                        self.logger.error(
-                            f"Motor '{motor_name}' hardware errors: {errors}"
-                        )
+                self._check_motor_health()
                 self.last_hardware_error_check_time = time.time()
 
     def close(self) -> None:
@@ -709,10 +706,48 @@ class RobotBackend(Backend):
         else:
             raise ValueError(f"Unknown motor control mode: {mode}")
 
-    def read_hardware_errors(self) -> dict[str, list[str]]:
-        """Read hardware errors from the motor controller."""
+    def _check_motor_health(self) -> None:
+        """Log what is wrong with the motors and put it in the status."""
+        hardware_errors, torque_off = self._read_motor_health()
+        for motor_name, errors in hardware_errors.items():
+            self.logger.error(f"Motor '{motor_name}' hardware errors: {errors}")
+        self._status.hardware_errors = hardware_errors
+        self._update_motors_off(torque_off)
+
+    def _update_motors_off(self, torque_off: set[str]) -> None:
+        """Report the motors that are off although they should all be on.
+
+        A motor turns its own torque off to protect itself, and a torque command
+        can get lost on the bus: neither changes ``motor_control_mode``.
+        """
+        # Some motors are off on purpose in the other modes, or when an app
+        # switches them one by one.
+        if (
+            self.motor_control_mode != MotorControlMode.Enabled
+            or not self._torque_enabled
+            or self._partial_torque_override
+        ):
+            torque_off = set()
+        # Two checks in a row: the mode may be changing during one of them.
+        motors_off = sorted(torque_off & self._motors_seen_off)
+        self._motors_seen_off = torque_off
+
+        if motors_off != self._status.motors_off:
+            if motors_off:
+                self.logger.error(
+                    f"Motors are enabled but these have no torque: {motors_off}"
+                )
+            else:
+                self.logger.info("No motor is unexpectedly off anymore.")
+            self._status.motors_off = motors_off
+
+    def _read_motor_health(self) -> tuple[dict[str, list[str]], set[str]]:
+        """Read the motors' hardware errors, and which ones have no torque.
+
+        A motor that does not answer is in neither.
+        """
         if self.c is None:
-            return {}
+            return {}, set()
 
         def decode_hardware_error_byte(err_byte: int) -> list[str]:
             # https://emanual.robotis.com/docs/en/dxl/x/xl330-m288/#hardware-error-status
@@ -740,12 +775,16 @@ class RobotBackend(Backend):
             return voltage <= allowed_max_voltage
 
         errors = {}
+        torque_off = set()
         for name, id in self.c.get_motor_name_id().items():
             try:
-                # https://emanual.robotis.com/docs/en/dxl/x/xl330-m288/#hardware-error-status
-                err_byte = self.c.async_read_raw_bytes(id, 70, 1)
-                assert len(err_byte) == 1
-                err = decode_hardware_error_byte(err_byte[0])
+                # From torque enable (64) to hardware error status (70), in one read.
+                # https://emanual.robotis.com/docs/en/dxl/x/xl330-m288/#control-table-of-ram-area
+                registers = self.c.async_read_raw_bytes(id, 64, 7)
+                assert len(registers) == 7
+                if registers[0] == 0:
+                    torque_off.add(name)
+                err = decode_hardware_error_byte(registers[6])
                 if err:
                     if "Input Voltage Error" in err:
                         if voltage_ok(id):
@@ -759,7 +798,7 @@ class RobotBackend(Backend):
                     f"Failed to read hardware errors for motor '{name}' (id={id}): {e}"
                 )
 
-        return errors
+        return errors, torque_off
 
     def write_raw_packet(self, packet: bytes) -> bytes:
         """Write a raw packet to the motor controller and return the response.
