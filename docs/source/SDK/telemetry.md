@@ -39,6 +39,8 @@ Events are sent to [PostHog](https://posthog.com) EU Cloud (servers in the Europ
 
 ## Turning it off
 
+The controls in this section apply to Reachy Mini daemon usage events.
+
 The simplest way is the **Share anonymous usage data** switch: in the desktop app's settings, or under **About & diagnostics** in the mobile app. It applies right away, no restart needed.
 
 You can also set `telemetry_enabled` to `false` in the daemon config file, then restart the daemon:
@@ -65,5 +67,7 @@ curl -X PUT http://reachy-mini.local:8000/api/telemetry \
 Use `localhost` instead of `reachy-mini.local` for Reachy Mini Lite. Disabling deletes the robot id and drops any events not yet sent.
 
 Any of these environment variables disables telemetry whatever the setting: `REACHY_MINI_TELEMETRY=0`, `DO_NOT_TRACK=1`, `HF_HUB_DISABLE_TELEMETRY=1`.
+
+ONNX Runtime has separate telemetry controls that depend on the installed version and build. For a build with 1DS telemetry enabled, set `ORT_DISABLE_TELEMETRY=1` in the daemon process's environment before starting the daemon. The [ONNX Runtime v1.32.0 privacy guide](https://github.com/microsoft/onnxruntime/blob/v1.32.0/docs/Privacy.md#disabling-telemetry) covers this setting on supported platforms, including Linux, and describes separate controls for legacy Windows TraceLogging.
 
 The implementation is in [`src/reachy_mini/daemon/telemetry.py`](https://github.com/pollen-robotics/reachy_mini/blob/main/src/reachy_mini/daemon/telemetry.py). Questions: contact@pollen-robotics.com.
