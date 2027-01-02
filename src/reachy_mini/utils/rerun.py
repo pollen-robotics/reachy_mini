@@ -19,7 +19,7 @@ import numpy as np
 import requests
 import rerun as rr
 
-from reachy_mini.kinematics.placo_kinematics import PlacoKinematics
+from reachy_mini.kinematics import PlacoKinematics
 from reachy_mini.reachy_mini import ReachyMini
 
 
